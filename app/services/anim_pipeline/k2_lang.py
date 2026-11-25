@@ -12,6 +12,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import re
+import threading
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -36,6 +40,60 @@ _BOOK_POLICY: dict[str, tuple[float, str]] = {}  # book → (bible_mtime, policy
 _STANDIN_EN: dict[str, str] = {}  # zh_look sha → en (替身 look 英译, 零身份镜 EN 路兜底)
 _LOOK_EN: dict[tuple[str, str], tuple[str, str]] = {}  # (name_sha, look_sha) → (name_en, look_en)
 
+# ── 1125 书级 EN 串落盘缓存 (用户令) ───────────────────────────────────
+# 此前只有上面这些进程内 dict: 后端每次重启都让 LLM 把 look 锚/风格头尾/纪律/弧隐喻
+# 重译一遍 (≈15 次调用), 措辞每次不同 — 同粒种子跨重启不是同一张图, 跨重启的提示词
+# A/B 也因此全废 (1125 实锤: 同一替身锚名一次 "Audience Stand-in Male" 一次 "Male
+# Audience Stand-in")。dict 退为热层, 冷层 = 每书一个 JSON (与圣经缓存同目录;
+# look/替身 look 只取决于文本, 进通用文件)。键 = sha(中文源): 源文一改自动失译重翻。
+# _CACHE_VER = 翻译提示词版本盐 — 改 _SYS 或 char_look_en 的提示词法必须升盐,
+# 否则旧措辞一直命中 (定妆照指纹版本盐同纪律)。只落成功的译文: 失败兜底 (退中文/
+# 占位) 不进缓存, 下次再试。多进程同写 = 后写覆盖, 丢的条目下次重译, 无害。
+_CACHE_VER = 2
+_DISK: dict[str, dict[str, Any]] = {}      # book("" = 通用) → {key: en | [name_en, look_en]}
+_DISK_LOCK = threading.RLock()
+
+
+def _disk_path(book_title: str) -> Path:
+    from .shots import _safe, anim_output_root
+    name = _safe(book_title) if book_title else "通用"
+    return anim_output_root() / "_资产" / f"k2_en_{name}.json"
+
+
+def _disk_all(book_title: str) -> dict[str, Any]:
+    """冷层读入 (每文件每进程一次; 无文件/坏 JSON/版本不符 = 空, fail-open 回纯热层)。"""
+    with _DISK_LOCK:
+        if book_title not in _DISK:
+            data: dict[str, Any] = {}
+            try:
+                raw = json.loads(_disk_path(book_title).read_text(encoding="utf-8"))
+                if (isinstance(raw, dict) and raw.get("v") == _CACHE_VER
+                        and isinstance(raw.get("en"), dict)):
+                    data = dict(raw["en"])
+            except Exception:  # noqa: BLE001 — 读不了 = 空, 不挡出图
+                data = {}
+            _DISK[book_title] = data
+        return _DISK[book_title]
+
+
+def _disk_get(book_title: str, key: str) -> Any:
+    return _disk_all(book_title).get(key)
+
+
+def _disk_put(book_title: str, key: str, val: Any) -> None:
+    with _DISK_LOCK:
+        data = _disk_all(book_title)
+        data[key] = val
+        try:
+            p = _disk_path(book_title)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text(json.dumps({"v": _CACHE_VER, "en": data}, ensure_ascii=False),
+                           encoding="utf-8")
+            os.replace(tmp, p)
+        except Exception:  # noqa: BLE001 — 落盘失败不影响出图 (热层已在)
+            logger.warning("[k2-en] 落盘缓存写失败 (忽略): %s", book_title or "通用")
+
 
 def standin_look_en(zh_look: str) -> str:
     """观众替身 look 英译 (1026: fallback 镜 keyframe_en 模板零身份 → 随机人群;
@@ -46,6 +104,10 @@ def standin_look_en(zh_look: str) -> str:
     hit = _STANDIN_EN.get(sha)
     if hit:
         return hit
+    cached = _disk_get("", f"standin:{sha}")
+    if isinstance(cached, str) and len(cached) >= 8:
+        _STANDIN_EN[sha] = cached
+        return cached
     try:
         en = _chat(zh_look)
         if len(en) < 8:
@@ -53,7 +115,17 @@ def standin_look_en(zh_look: str) -> str:
     except Exception:  # noqa: BLE001 — 翻译失败退中文 (名词串混排仍有效)
         return zh_look
     _STANDIN_EN[sha] = en
+    _persist("", f"standin:{sha}", en)
     return en
+
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")   # 译文里还有汉字 = 没译成
+
+
+def _persist(book_title: str, key: str, *texts: str) -> None:
+    """只把译成了的串落盘 (兜底回显的中文不进冷层 — 进了就一次失败永久命中)。"""
+    if all(t and not _CJK_RE.search(t) for t in texts):
+        _disk_put(book_title, key, texts[0] if len(texts) == 1 else list(texts))
 
 
 def _sha(s: str) -> str:
@@ -72,6 +144,11 @@ def char_look_en(name: str, zh_look: str) -> tuple[str, str]:
     hit = _LOOK_EN.get(key)
     if hit:
         return hit
+    cached = _disk_get("", f"look:{key[0]}:{key[1]}")
+    if (isinstance(cached, list) and len(cached) == 2
+            and all(isinstance(x, str) and x for x in cached)):
+        _LOOK_EN[key] = (cached[0], cached[1])
+        return _LOOK_EN[key]
     try:
         from .llm import chat_json
         from .config import load as _anim_load
@@ -94,6 +171,7 @@ def char_look_en(name: str, zh_look: str) -> tuple[str, str]:
     from .k2 import drop_audience
     ne = drop_audience(ne)
     _LOOK_EN[key] = (ne, le)
+    _persist("", f"look:{key[0]}:{key[1]}", ne, le)
     return (ne, le)
 
 
@@ -201,6 +279,10 @@ def style_head_en(book_title: str) -> str:
     hit = _BOOK_HEAD.get(book_title)
     if hit and hit[0] == sha:
         return hit[1]
+    cached = _disk_get(book_title, f"head:{sha}")
+    if isinstance(cached, str) and len(cached) >= 10:
+        _BOOK_HEAD[book_title] = (sha, cached)
+        return cached
     try:
         en = _chat(head)
         if len(en) < 10:
@@ -208,6 +290,7 @@ def style_head_en(book_title: str) -> str:
     except Exception:  # noqa: BLE001
         return head
     _BOOK_HEAD[book_title] = (sha, en)
+    _persist(book_title, f"head:{sha}", en)
     return en
 
 
@@ -221,6 +304,10 @@ def style_head_empty_en(book_title: str) -> str:
     hit = _BOOK_HEAD_EMPTY.get(book_title)
     if hit and hit[0] == sha:
         return hit[1]
+    cached = _disk_get(book_title, f"head_empty:{sha}")
+    if isinstance(cached, str) and len(cached) >= 10:
+        _BOOK_HEAD_EMPTY[book_title] = (sha, cached)
+        return cached
     try:
         en = _chat(head)
         if len(en) < 10:
@@ -228,6 +315,7 @@ def style_head_empty_en(book_title: str) -> str:
     except Exception:  # noqa: BLE001
         return head
     _BOOK_HEAD_EMPTY[book_title] = (sha, en)
+    _persist(book_title, f"head_empty:{sha}", en)
     return en
 
 
@@ -241,6 +329,10 @@ def style_tail_en(book_title: str) -> str:
     hit = _BOOK_TAIL.get(book_title)
     if hit and hit[0] == sha:
         return hit[1]
+    cached = _disk_get(book_title, f"tail:{sha}")
+    if isinstance(cached, str) and len(cached) >= 5:
+        _BOOK_TAIL[book_title] = (sha, cached)
+        return cached
     try:
         en = _chat(tail)
         if len(en) < 5:
@@ -248,6 +340,7 @@ def style_tail_en(book_title: str) -> str:
     except Exception:  # noqa: BLE001
         return tail
     _BOOK_TAIL[book_title] = (sha, en)
+    _persist(book_title, f"tail:{sha}", en)
     return en
 
 
@@ -258,11 +351,16 @@ def thesis_en(book_title: str, thesis: str) -> str:
     key = (book_title, _sha(thesis))
     if key in _ARC_THESIS:
         return _ARC_THESIS[key]
+    cached = _disk_get(book_title, f"thesis:{key[1]}")
+    if isinstance(cached, str) and cached:
+        _ARC_THESIS[key] = cached
+        return cached
     try:
         en = _chat(thesis)
     except Exception:  # noqa: BLE001 — 翻译失败退英文占位 (不引中文进 K2)
         return "the scene serves the episode thesis"
     _ARC_THESIS[key] = en
+    _persist(book_title, f"thesis:{key[1]}", en)
     return en
 
 
@@ -281,11 +379,17 @@ def character_policy_en(book_title: str) -> str:
     hit = _BOOK_POLICY.get(book_title)
     if hit and hit[0] == mt:
         return hit[1]
+    psha = _sha(zh)
+    cached = _disk_get(book_title, f"policy:{psha}")
+    if isinstance(cached, str) and cached:
+        _BOOK_POLICY[book_title] = (mt, cached)
+        return cached
     try:
         en = _chat(zh)
     except Exception:  # noqa: BLE001
         return ""
     _BOOK_POLICY[book_title] = (mt, en)
+    _persist(book_title, f"policy:{psha}", en)
     return en
 
 

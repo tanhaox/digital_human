@@ -30,3 +30,18 @@ def _load_app_config():
     except Exception:
         pass  # 配置异常不阻断收集; 需要配置的测试自会暴露
     yield
+
+
+@pytest.fixture(autouse=True)
+def _k2_en_disk_cache_off(monkeypatch):
+    """1125 书级 EN 串落盘缓存: 测试里的假译文不许写进真实 `_资产/`。
+
+    落盘层上线当天 tests 跑一遍就在产线目录留下假译文 (k2_en_通用.json) — 下次
+    真渲染若 sha 撞上 = 假英文进提示词。专测落盘的 test_k2_lang_disk_cache 自己
+    把真函数换回来。"""
+    try:
+        from app.services.anim_pipeline import k2_lang
+    except Exception:  # noqa: BLE001 — 该测试不碰 K2 翻译层
+        return
+    monkeypatch.setattr(k2_lang, "_disk_all", lambda book_title: {})
+    monkeypatch.setattr(k2_lang, "_disk_put", lambda *a, **k: None)
