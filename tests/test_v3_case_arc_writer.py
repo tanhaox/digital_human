@@ -273,3 +273,54 @@ def test_redesign_carries_drama_columns_only_for_case(monkeypatch):
     sys_p2, body2 = seen[-1]
     assert "案例弧规则" not in sys_p2 and len(body2.splitlines()) == 1
     assert "本镜节拍" not in body2 and _GEO not in body2
+
+
+def test_newspaper_is_a_text_carrier():
+    """1125 (ep4 s8 实锤): 「报纸」原不在载体名词表 (只有「报刊」) → 出口闸零命中,
+    重做后画面句照旧带着报纸出图。"""
+    from app.services.anim_pipeline.scene_writer import TEXT_CARRIER_NOUN_RE
+    assert TEXT_CARRIER_NOUN_RE.search("对面空座上放着一份折起的报纸")
+    assert TEXT_CARRIER_NOUN_RE.search("膝上摊着一本杂志")
+    iss = v3shots.text_layer_issues([_shot(
+        "s1", [1], "近景地铁车厢：观众替身·男坐在靠窗的座椅上，深海军蓝针织开衫，"
+        "对面空座上放着一份折起的报纸，车窗外隧道灯光流动成光带，背景座椅与车门"
+        "虚化，景深由近及远。")], "")
+    assert any("文字载体「报纸」" in t for t in iss.get("s1", [])), iss
+
+
+def test_redesign_rows_carry_cast_column(monkeypatch):
+    """1125 修 (ep4 s27 实锤): 重做提示词带「本弧角色」列 (卡名+剥过表情的 look),
+    与 ③ 首写同列 — 此前重做写手看不到选角, 自造「男观众替身, 深灰连帽衫」。"""
+    from app.services import llm_service
+    monkeypatch.setattr(v3shots, "_look_catalog",
+                        lambda bt: {"观众替身·男": "黑色短碎发微分，椭圆脸"})
+    seen: list = []
+
+    def fake_chat(sys_p, body, **kw):
+        seen.append((sys_p, body))
+        import json
+        return json.dumps({"shots": [{"sid": "s1", "keyframe_zh": _KF_OK, "motion": "他推开门"}]},
+                          ensure_ascii=False)
+    monkeypatch.setattr(llm_service.get_llm_service().__class__, "chat",
+                        staticmethod(fake_chat), raising=False)
+    doc = {"book_title": "测试书", "v3": {
+        "lines": _lines(), "arcs": [_arc(case=False, cast=["观众替身·男"])],
+        "direct": {"s1": {"motion": "旧运动"}},
+        "shots": [_shot("s1", [1], _KF_BAD)]}}
+    v3redo.redesign(doc, ["s1"])
+    sys_p, body = seen[-1]
+    row = body.splitlines()[-1]
+    assert "|观众替身·男(黑色短碎发微分，椭圆脸)|" in row        # 卡名 + look 在重做原因之前
+    assert "角色卡名制" in sys_p and "本弧角色" in sys_p.splitlines()[0]
+    # 空选角弧: 该列留空, 不炸
+    doc["v3"]["arcs"][0]["cast"] = []
+    v3redo.redesign(doc, ["s1"])
+    row2 = seen[-1][1].splitlines()[-1]
+    assert row2.split("|")[5] == "" and row2.count("|") == row.count("|")   # 该列留空, 列数不变
+
+
+def test_redo_qc_includes_cast_gate():
+    """重做质检接卡名闸 (与 ③ 首写同宇宙): 卡名没原词入句 → 带反馈补投。"""
+    import inspect
+    src = inspect.getsource(v3redo.run)
+    assert "cast_gate_issues" in src and "dead_shot_issue" in src

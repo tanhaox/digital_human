@@ -13,7 +13,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_REDO_SYS = """你是动画分镜导演。给定若干镜 (镜号|当前画面句|当前主体运动|视觉世界|本弧讲什么|重做原因),
+_REDO_SYS = """你是动画分镜导演。给定若干镜 (镜号|当前画面句|当前主体运动|视觉世界|本弧讲什么|本弧角色|重做原因),
 重写每镜的画面句 keyframe_zh 与主体运动 motion — 两者必须同源 (画面句画什么, motion 只动什么)。
 
 铁律 (与 ③ 生成时同尺, 违反即打回):
@@ -35,9 +35,21 @@ _REDO_SYS = """你是动画分镜导演。给定若干镜 (镜号|当前画面�
    袖口或前臂来处 (颜色接旧句角色服装, 如: 深红色冲锋衣的袖口与前臂), 禁孤立
    悬空手 — 图上腕部无来处=视频全程断手。
 10. motion = 主体+动作+起承节奏 一句 (只动画面句里已有的实体, 禁添画面外动物/器物)。
+    **必须是主体主动做的、看得见的动作** (迈步/转身/抬手/推开门/放下/爬/指 — 1125 用户看片
+    判词: 什么都不动、只有衣服在动 = 废镜): 眼神、站着坐着不动、风吹衣摆、手指收紧、
+    镜头怎么动, 都不算动作; 空镜写一个正在发生的物件事件, 禁「静止」。
 11. 空镜禁人物残留与搁笔 (1109 同 ③ 规则16, s3 实锤): 主体不是人物的画面句禁
     人影/剪影/身影/背影/路人 等人物残留词 (人气用空椅/未收的杯子/亮屏暗示);
     空镜静物禁搁笔 (笔在画=书写邀请, 视频会造人执笔)。
+12. 画面里的人与手都要干净 (1125 审图实锤: 首帧多出一只手 / 木尺上悬着一颗人头 /
+    画面里只有一个人却画成两个): 画面句写到几个人就画几个人, 每只手都写明属于谁、
+    连着哪条手臂; 前后景的虚化用树叶/栏杆/桌角等物件; 人物画完整的一个人
+    (禁「半个身位」— 与角色锚打架会画成两个; 手部特写按规则 9 只画局部)。
+    相邻两镜的动作与机位角度至少换一样, 只换景别不算换。
+13. 角色卡名制 (同 ③ 规则 10/13, ep4 s27 实锤: 重写了选角却写成「男观众替身, 深灰连帽衫」
+    = 卡名不入句 + 货不对版): 画面句里的角色必须用「本弧角色」列里的卡名原词指代
+    (如 观众替身·男), 发型/脸/眼镜/胡须/服装照括号里的 look 写, 不另造服装;
+    该列为空时画面句不写具体人名。
 严格 JSON: {"shots":[{"sid":"s1","keyframe_zh":"...","motion":"..."}]}"""
 
 
@@ -47,12 +59,19 @@ def redesign(doc: dict[str, Any], sids: list[str], note: str = "") -> dict[str, 
     返回 {sid: {"zh": 新画面句, "motion": 新主体运动}} (只含成功镜)。"""
     from app.services.llm_service import get_llm_service, _parse_json
     from app.services.anim_pipeline.v3_pipeline.beats import drama_cols, is_case_arc
-    from app.services.anim_pipeline.v3_pipeline.shots import _CASE_ADDENDUM
+    from app.services.anim_pipeline.v3_pipeline.shots import _CASE_ADDENDUM, _look_catalog
     v3 = doc.get("v3") or {}
     shots = {s["sid"]: s for s in (v3.get("shots") or [])}
     arcs = {a["arc_id"]: a for a in (v3.get("arcs") or [])}
     direct = v3.get("direct") or {}
     line_of = {ln["no"]: ln for ln in (v3.get("lines") or [])}
+    # 1125 修 (ep4 s27 实锤: ② 刚给弧绑了观众替身, 重做写手看不到选角 → 自造「男观众
+    # 替身, 深灰连帽衫」= 卡名不入句 + 货不对版): 本弧角色列与 ③ 首写同列同尺
+    cards = _look_catalog(str(doc.get("book_title") or "")) if doc.get("book_title") else {}
+
+    def _cast_txt(a: dict[str, Any]) -> str:
+        return "、".join(f"{n}({cards[n]})" if n in cards else n
+                        for n in (a.get("cast") or []))
 
     items = []
     for sid in sids:
@@ -71,11 +90,11 @@ def redesign(doc: dict[str, Any], sids: list[str], note: str = "") -> dict[str, 
     rows = [f'{sid}|{str(s.get("keyframe_zh") or "")[:160]}'
             f'|{str((direct.get(sid) or {}).get("motion") or "")[:80]}'
             f'|{str(a.get("world") or "")[:24]}'
-            f'|{str(a.get("narrative") or "")[:30]}|{why}'
+            f'|{str(a.get("narrative") or "")[:30]}|{_cast_txt(a)}|{why}'
             + ("|" + "|".join(drama_cols(s.get("line_refs"), a, line_of)) if has_case else "")
             for sid, s, a, why in items]
     if has_case:
-        rows.insert(0, "镜号|当前画面句|当前主体运动|视觉世界|本弧讲什么|重做原因"
+        rows.insert(0, "镜号|当前画面句|当前主体运动|视觉世界|本弧讲什么|本弧角色|重做原因"
                        "|本镜节拍|转折行|站位")
     raw = get_llm_service().chat(
         _REDO_SYS + (_CASE_ADDENDUM if has_case else ""), "\n".join(rows),
@@ -167,7 +186,8 @@ def run(job: dict[str, Any], sids: list[str], to_image: bool = True,
     from app.services.anim_pipeline.v3_pipeline.shots import (keyframe_camera_issues,
                                                               merge_case_issues,
                                                               text_layer_issues)
-    from app.services.anim_pipeline.v3_pipeline.beats import is_case_arc, mental_hits
+    from app.services.anim_pipeline.v3_pipeline.beats import (adjacent_dup_issue, dead_shot_issue,
+                                                               is_case_arc, mental_hits)
 
     doc = shots_mod.load_doc(job["book_title"], job["ep"])
     v3 = doc.setdefault("v3", {})
@@ -198,6 +218,13 @@ def run(job: dict[str, Any], sids: list[str], to_image: bool = True,
     # 文字层质检 + 运镜词闸 (改动镜): 不过 → 带反馈补投一次
     iss = text_layer_issues(shots, book_title=str(job.get("book_title") or ""))
     merge_case_issues(iss, shots, v3.get("arcs"))   # 1125 C: 案例弧出口闸同入
+    # 1125 修 (ep4 s27 实锤): 卡名闸同入重做 — ② 改了选角而重写句没用卡名原词
+    # (「男观众替身, 深灰连帽衫」) = 身份锚全失 + 货不对版; 首写有闸, 重做此前没有
+    from app.services.anim_pipeline.v3_pipeline.shots import cast_gate_issues
+    for _sid, _lst in cast_gate_issues(shots, v3.get("arcs") or [],
+                                       str(job.get("book_title") or "")).items():
+        if _sid in new_zh:
+            iss.setdefault(_sid, []).extend(_lst)
     cam_hit = {sid: keyframe_camera_issues(by_sid[sid].get("keyframe_zh"))
                for sid in new_zh}
     # 1125 C/D: 案例弧镜的事件层 (motion) 同禁心理词 — 表演只写可见动作
@@ -206,19 +233,45 @@ def run(job: dict[str, Any], sids: list[str], to_image: bool = True,
              for sid in new_zh
              if is_case_arc(arc_of.get(str(by_sid[sid].get("arc_id") or "")))
              and mental_hits((direct.get(sid) or {}).get("motion"))}
-    bad = [sid for sid in new_zh if iss.get(sid) or cam_hit[sid] or m_hit.get(sid)]
+    # 1125 废镜闸/雷同闸 (与 ④ 同尺): 改动镜的事件槽必须有主体主动做的动作,
+    # 且不与同弧上一镜雷同 (只换景别 = 同一个动作演两遍)
+    _order = [str(x["sid"]) for x in shots]
+    _names = sorted({str(n) for a in (v3.get("arcs") or []) for n in (a.get("cast") or []) if n},
+                    key=len, reverse=True)
+    dead_hit: dict[str, str] = {}
+    dup_hit: dict[str, str] = {}
+    for _i, _sid in enumerate(_order):
+        _d = direct.get(_sid) or {}
+        if _sid not in new_zh or not _d.get("motion"):
+            continue
+        if dead_shot_issue(_d["motion"]):
+            dead_hit[_sid] = dead_shot_issue(_d["motion"])
+        if _i > 0:
+            _p = _order[_i - 1]
+            if (str(by_sid[_p].get("arc_id") or "") == str(by_sid[_sid].get("arc_id") or "")
+                    and (direct.get(_p) or {}).get("motion")):
+                _dm = adjacent_dup_issue(direct[_p]["motion"], _d["motion"], _names)
+                if _dm:
+                    dup_hit[_sid] = _dm
+    bad = [sid for sid in new_zh
+           if iss.get(sid) or cam_hit[sid] or m_hit.get(sid)
+           or dead_hit.get(sid) or dup_hit.get(sid)]
     if bad:
         job["progress"] = {"done": 1, "total": 3, "current": f"质检补投 {len(bad)} 镜"}
         parts = []
         for sid in bad:
             if iss.get(sid):
-                parts.append(f"{sid}: {str(iss[sid][0])[:40]}")
+                parts.append(f"{sid}: {str(iss[sid][0])[:60]}")
             if cam_hit[sid]:
                 parts.append(f"{sid}: 画面句混运镜词 {'/'.join(cam_hit[sid])}"
                              " — 只画定格, 运镜归导演层")
             if m_hit.get(sid):
                 parts.append(f"{sid}: 主体运动含心理/结果词 {'/'.join(m_hit[sid][:3])}"
                              " — 翻成手/眼/肩/嘴的可见动作")
+            if dead_hit.get(sid):
+                parts.append(f"{sid}: {dead_hit[sid][:80]}")
+            if dup_hit.get(sid):
+                parts.append(f"{sid}: {dup_hit[sid][:60]}")
         fb = "; ".join(parts)
         fix = redesign(doc, bad, note=f"上一版不达标: {fb}")
         _apply(fix)

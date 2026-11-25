@@ -26,7 +26,7 @@ def test_rule16_empty_shot_no_person_residue():
         assert w in v3shots._SYS
     assert "搁笔" in v3shots._SYS and "书写邀请" in v3shots._SYS
     assert "空着的椅子" in v3shots._SYS          # 环境暗示替代示例
-    assert "17. 每条只输出画面句" in v3shots._SYS  # 格式行顺移
+    assert "20. 每条只输出画面句" in v3shots._SYS  # 格式行顺移 (1125 规则18/19 插入后现 20)
 
 
 def test_redo_sys_same_ruler():

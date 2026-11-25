@@ -17,6 +17,8 @@ from typing import Any
 # 1125 v3 导演改造 D: 叙事弧的「戏」(② 立意产出, 此处只读 — 一把尺见 beats.py)
 from .beats import (
     MOVE_BEATS,
+    adjacent_dup_issue,
+    dead_shot_issue,
     drama_cols,
     is_case_arc,
     mental_hits,
@@ -205,16 +207,23 @@ def station_for(cam: dict[str, Any] | None) -> str:
 # ── 校验 (确定性; 生成时执法 + 人闸复核同尺) ───────────────────────────
 
 def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]],
-             arcs: list[dict[str, Any]] | None = None) -> dict[str, list[str]]:
+             arcs: list[dict[str, Any]] | None = None,
+             live: bool = False) -> dict[str, list[str]]:
     """导演层校验: 枚举/槽长/固定镜纪律/相邻景别/配额。返回 {sid: [issue…]}。
 
     arcs (1125 D): 案例弧镜另查三条戏律 — task 枚举 / motion 禁心理词 / 运镜只给
     主体状态改变的节拍; 弧级查「每弧转折镜存在」。不传 arcs 或弧无 beats =
-    存量口径 (零扰动)。"""
+    存量口径 (零扰动)。
+    live (1125 废镜闸): 新规则下产出的数据才查 — 事件槽必须有主体主动做的动作
+    (眼神/站姿/风吹衣摆/细微肌肉/运镜都不算), 且相邻镜事件槽不许雷同。
+    存量条目 (无 task 的旧数据) 不传 live = 零扰动。"""
     arc_of = {str(a.get("arc_id") or ""): a for a in (arcs or [])}
+    _names = sorted({str(n) for a in (arcs or []) for n in (a.get("cast") or []) if n},
+                    key=len, reverse=True)
     out: dict[str, list[str]] = {}
     by_arc: dict[str, list[dict]] = {}
     prev_size = ""
+    _prev: dict[str, Any] | None = None
     for s in shots:
         sid = str(s["sid"])
         d = direct.get(sid) or {}
@@ -270,6 +279,22 @@ def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]],
             if kind not in NO_MOVE and beat not in MOVE_BEATS:
                 iss.append(f"节拍「{beat}」镜只准固定 — 运镜只给 {'/'.join(MOVE_BEATS)} "
                            "镜 (主体状态改变才动)")
+        # 1125 废镜闸 + 相邻镜雷同闸 (用户看片判词: 只有衣服动 = 废镜; s40/s41 扶梯仰望两遍)
+        # 品牌镜豁免 (冻结资产直通, 事件槽不进渲染 — 同空事件槽闸/案例闸口径; ep4 s13/s50
+        # 品牌镜被误报废镜实锤)
+        if live and not s.get("brand_card"):
+            _dead = dead_shot_issue(d.get("motion"))
+            if _dead:
+                iss.append(_dead)
+            if (_prev is not None and not _prev.get("brand_card")
+                    and str(_prev.get("arc_id") or "") == str(s.get("arc_id") or "")
+                    and not s.get("audio_muted") and not _prev.get("audio_muted")):
+                _dup = adjacent_dup_issue(
+                    (direct.get(str(_prev["sid"])) or {}).get("motion"),
+                    d.get("motion"), _names)
+                if _dup:
+                    iss.append(_dup)
+        _prev = s
         if iss:
             out[sid] = iss
         by_arc.setdefault(str(s.get("arc_id") or ""), []).append(
@@ -365,6 +390,9 @@ _SYS = f"""你是短视频的动画导演。输入镜清单 (镜号|槽长秒|�
     改变才动), 讲解/铺垫/概念 镜一律 固定; 节拍=转折 的镜要让人看清转折后的
     第一帧变化。「站位」列是事实, 表演不得与之矛盾; 「观众先知」列是观众应先于
     人物知道的信息 — 画面让观众先看见, 人物还没反应。
+11. **相邻镜不许雷同** (实锤: 两镜都是「双手扶梯仰头望向墙顶」只换了景别):
+    下一镜的动作、机位角度至少换一样 — 上一镜在看, 这一镜就动手; 上一镜在动手,
+    这一镜就走开。只换景别不算换。
 每镜一条 JSON: {{"shots":[{{"sid":"s1","size":"中景",
   "cam":{{"kind":"固定","dir":"","amp":"","speed":""}},
   "task":"推进动作","performance":"一句看得见的动作 (空镜留空)",
@@ -426,7 +454,12 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
         def _bad(rows: dict[str, Any]) -> dict[str, list[str]]:
             # 1125 D: 生成时全批查 — 表演 (performance/motion) 禁心理词。校验器对存量
             # 只查案例弧 (零扰动); 这里是新产出的出口, 所有弧一样严。
-            b = validate(rows, batch, arcs)
+            # live=True: 废镜闸 (事件槽必须有主体主动做的动作) + 批内相邻镜雷同闸。
+            # 人物镜落库时事件槽 = performance — 闸也按「实际会存下去的那一句」查
+            # (模型把动作写进表演、motion 留占位时, 查占位符 = 永远不过)。
+            rows = {k: {**r, "motion": str(r.get("performance") or r.get("motion") or "")}
+                    for k, r in rows.items()}
+            b = validate(rows, batch, arcs, live=True)
             for _sid, _r in rows.items():
                 _mh = list(dict.fromkeys(mental_hits(_r.get("performance"))
                                          + mental_hits(_r.get("motion"))))[:3]
@@ -439,7 +472,9 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
         if any(k != "弧级" for k in bad):
             logger.info("[v3:direct] 批 %s 不达标, 补投一次", batch[0]["sid"])
             try:
-                fb = "; ".join(f"{k}: {v[0][:40]}" for k, v in bad.items() if k != "弧级")
+                # 每镜最多带 2 条问题、每条 80 字 (废镜闸的解法在句子后半段, 截 40 字 = 只报病不给药)
+                fb = "; ".join(f"{k}: {' / '.join(str(x)[:80] for x in v[:2])}"
+                               for k, v in bad.items() if k != "弧级")
                 raw2 = get_llm_service().chat(
                     _SYS, prompt_b + f"\n【上一版不达标: {fb}。整批重写。】",
                     model="pro", temperature=0.3,
@@ -664,7 +699,7 @@ def run(job: dict[str, Any]) -> None:
     direct = _llm_fill(shots, v3.get("arcs") or [], guess_of, job,
                        line_of={ln["no"]: ln for ln in (v3.get("lines") or [])})
     clamp_move_slots(direct, shots)   # 1109: 确定性纠正先于校验 (LLM 不稳定遵守)
-    issues = validate(direct, shots, v3.get("arcs") or [])
+    issues = validate(direct, shots, v3.get("arcs") or [], live=True)
     # 步数/工位/英文句是执行参数, 随镜固化 (H3 壳直接取, 不再判)
     for s in shots:
         d = direct.get(s["sid"])

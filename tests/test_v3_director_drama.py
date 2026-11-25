@@ -370,3 +370,93 @@ def test_retranslate_endpoint_only_touches_english(monkeypatch):
     with pytest.raises(Exception) as ei:
         anim_v3.v3_direct_retranslate("b", 1, anim_v3.RetranslateBody(sids=["s99"]))
     assert getattr(ei.value, "status_code", None) == 422
+
+
+# ── 1125 废镜闸 + 相邻镜雷同闸 (用户看片反馈: s9/s27/s40/s41) ────────────────
+
+def test_validate_live_flags_dead_and_duplicate_shots():
+    shots = [_shot("s1", [1, 3]), _shot("s2", [5])]
+    direct = {"s1": _d("大场景", task="改变情绪",
+                       motion="男子静立于黄线之后，衣角被风轻轻掀动"),
+              "s2": _d("近景", task="推进动作",
+                       motion="男子背对画面静立于黄线之后，目光投向列车")}
+    legacy = vd.validate(direct, shots)                 # 存量口径 (live=False): 两闸不查
+    assert not any("废镜" in m or "雷同" in m for v in legacy.values() for m in v)
+    live = vd.validate(direct, shots, None, live=True)
+    assert any("废镜风险" in m for m in live["s1"])
+    assert any("废镜风险" in m for m in live["s2"])
+    assert any("与上一镜动作雷同「静立于黄线之后」" in m for m in live["s2"])
+
+
+def test_validate_live_exempts_brand_cards():
+    """品牌镜豁免 (冻结资产直通, 事件槽不进渲染 — ep4 s13/s50 品牌镜被误报废镜实锤);
+    前一镜是品牌镜时不查雷同 (同一句口播式 motion 原样留在品牌条目里)。"""
+    brand = dict(_shot("s1", [1, 3]), brand_card=True)
+    shots = [brand, _shot("s2", [5])]
+    direct = {"s1": _d("中景", task="改变情绪", motion="登山客坐在岩石上读书，目光在字里行间移动"),
+              "s2": _d("近景", task="推进动作", motion="登山客把书放到腿上，仍坐在岩石上读书")}
+    live = vd.validate(direct, shots, None, live=True)
+    assert not any("废镜风险" in m or "雷同" in m for v in live.values() for m in v)
+    # 对照: 前一镜换成普通镜 → 同一句就是雷同
+    shots2 = [_shot("s1", [1, 3]), _shot("s2", [5])]
+    direct2 = dict(direct, s1=_d("中景", task="推进动作",
+                                 motion="登山客翻开书，坐在岩石上读书"))
+    live2 = vd.validate(direct2, shots2, None, live=True)
+    assert any("雷同" in m for m in live2["s2"])
+
+
+def test_reroll_endpoint_fixes_adjacent_size(monkeypatch):
+    """单镜重掷同守相邻景别 — 批跑末尾的 direct._fix_adjacency, 单镜路此前漏了
+    (ep4 s14/s17/s24/s47 重掷后与前一镜同景别实锤)。"""
+    import app.services.anim_pipeline.v3_pipeline.redo as v3redo
+    doc = {"v3": {"lines": _lines(), "arcs": [_arc(case=False)],
+                  "shots": [_shot("s1", [1, 3]), _shot("s2", [5]), _shot("s3", [7])],
+                  "direct": {"s1": _d("中景", task="推进动作", motion="他迈步走上前"),
+                             "s2": _d("近景", task="推进动作", motion="他推开门走进去"),
+                             "s3": _d("全景", task="推进动作", motion="他转身关上门")}}}
+    _patch_router(monkeypatch, doc)
+    monkeypatch.setattr(vd, "reroll_one",
+                        lambda *a, **k: _d("中景", task="推进动作", motion="他抬手推开窗"))
+    monkeypatch.setattr(v3redo, "retranslate", lambda d, sids: len(sids))
+    r = anim_v3.v3_direct_reroll("b", 1, anim_v3.DirectRerollBody(sid="s2"))
+    assert doc["v3"]["direct"]["s2"]["size"] != "中景"          # 与 s1 同档 → 确定性换档
+    assert not any("景别相同" in m for v in r["issues"].values() for m in v)
+
+
+def test_llm_fill_retries_on_dead_shot_with_actionable_feedback(monkeypatch):
+    """事件槽没有主体动作 → 补投一次, 反馈带解法 (截 40 字 = 只报病不给药)。"""
+    _good = "柯维扶着椅背站起身，抬手指向车厢门口"
+    seen: list = []
+    _llm(monkeypatch, [[_row("s2", "近景", task="改变情绪",
+                             perf="柯维静坐在座位上，衣角被风掀动", motion="x")],
+                       [_row("s2", "近景", task="改变情绪", perf=_good, motion="x")]], seen)
+    shots = [_shot("s2", [5])]
+    direct = vd._llm_fill(shots, [_arc()], {}, line_of={ln["no"]: ln for ln in _lines()})
+    assert len(seen) == 2
+    assert "废镜风险" in seen[1][1] and "看得见的动作" in seen[1][1]
+    assert direct["s2"]["motion"] == _good
+
+
+def test_direct_save_applies_dead_gate_to_new_data_only(monkeypatch):
+    """带 task 的新条目: 废镜拦闸 (手改也要有动作); 存量条目不受新闸 (见上一条存量用例)。"""
+    doc = {"v3": {"lines": _lines(), "arcs": [_arc(case=False)], "shots": [_shot("s1", [5])],
+                 "direct": {"s1": {"size": "全景", "cam": dict(_FIXED), "task": "推进动作",
+                                  "motion": "他迈步走上前", "light": "x"}}}}
+    _patch_router(monkeypatch, doc)
+    r = anim_v3.v3_direct_save("b", 1, anim_v3.DirectSaveBody(direct={"s1": {
+        "size": "全景", "cam": dict(_FIXED), "motion": "男子静立于黄线之后", "light": "x"}}))
+    assert any("废镜风险" in m for m in r["issues"]["s1"]) and r["gate"] is False
+
+
+def test_prompts_carry_dead_shot_and_clean_frame_rules():
+    """提示词层: ④ 大动作与不雷同; ③ 人与手干净、空镜有事件; ♻️ 同尺并接闸。"""
+    import inspect
+
+    import app.services.anim_pipeline.v3_pipeline.redo as v3redo
+    from app.services.anim_pipeline.v3_pipeline import shots as v3shots
+    assert "什么都不动、只有衣服在动的镜" in vd._SYS and "相邻镜不许雷同" in vd._SYS
+    assert "搭在膝上的手收紧" not in vd._SYS          # 被照抄的例句已换
+    assert "人与手要干净" in v3shots._SYS and "空镜也要有事件" in v3shots._SYS
+    assert "不算动作" in v3redo._REDO_SYS and "相邻两镜的动作与机位角度至少换一样" in v3redo._REDO_SYS
+    assert "dead_shot_issue" in inspect.getsource(v3redo.run)      # 重做同闸
+    assert "d[\"performance\"] = g[\"motion\"]" in inspect.getsource(v3redo.run)

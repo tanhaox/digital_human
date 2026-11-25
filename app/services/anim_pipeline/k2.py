@@ -311,6 +311,10 @@ def build_prompt(scene_zh: str, book_title: str = "", style: dict | None = None,
             # 1109 演员列表感知: 人物镜挂选角律 — 演员来自本 prompt 已锚定的
             # 圣经卡, 画面句未描写的人物不入画 (防背景自由造人)
             _law += _kl.CASTING_LAW_EN
+            # 1125 负向实验存档 (勿重试): 试过形态镜 (背影/局部) 不挂书级角色纪律
+            # (「必须露正脸」与形态律字面冲突) — 同句对照 ep4 s11/s40/s41 各 4 次:
+            # 摘掉后干净数不升反降 (s11 1/4→0/4 且人群更挤), 既非病因也无疗效;
+            # 多人真因见 drop_audience (卡名里的 audience)。
             _cp = _kl.character_policy_en(book_title)
             if _cp:
                 _law = _kl.CHAR_POLICY_PREFIX_EN + _cp + _law
@@ -356,6 +360,11 @@ _EMPTY_NEG = ("person, people, man, woman, boy, girl, human figure, "
 # 多人物分镜下模型被迫"去人化"妥协成无脸人偶。改为: 检出多人物镜自动豁免, 单人镜
 # (默认) 才挂禁令防 1006 时代的多人漂移。
 _CROWD_NEG = ("multiple people, crowd, group, extra person, second person, child, bystander")
+# 1125 负向实验存档 (勿重试): 试过给单人镜追加「多肢/重复人/同一人多视角」负词
+# (_PERSON_CLEAN_NEG: extra arms/third arm/duplicate person/twin/character
+# turnaround/floating head), 同句对照 ep4 s40 各 4 次 — 带负词 0/4 干净, 不带 1/4:
+# 既非病因也无疗效。「同一个人画成两个」是构图级先验 (石墙+梯子+侧身中景 8 抽 7 中),
+# 出路是换构图 (近景/手部镜/正面单人), 不是加负词。
 _MULTI_PERSON_RE = _re.compile(
     r"两[人个位名]|三[人个位名]|四[人个位名]|几[人位]|众|人群|观众|群像|队伍|团队|同事们|"
     r"员工们|人们|两人|俩|每个隔间|一排.*人|两侧.*人|身旁另|身旁站|旁边站|对面站|围观|"

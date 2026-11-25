@@ -263,3 +263,60 @@ def test_prompts_carry_case_arc_and_cast_rules():
     assert "选角必须被本弧口播点名" in v3arcs._SYS
     for b in B.BEATS:
         assert b in v3arcs._SYS
+
+
+# ── 废镜闸 / 相邻镜雷同闸 (1125 用户看片判词: 什么都不动、只有衣服在动的镜 = 废镜) ──
+
+def test_dead_shot_rule_catches_real_ep4_event_slots():
+    """ep4 首版事件槽原话: 只有衣服动 / 一切静止 / 只写运镜 / 看梯不爬 / 眼神 / 细微变化。"""
+    dead = [
+        "男子静立于黄线之后，邮差包带随呼吸轻晃，开衫衣角被隧道涌来的风轻轻掀动，"
+        "头部微仰，目光沿轨道投向远处停稳的列车",                               # s9 只有衣服动
+        "跑步机与木质标尺静立画面中央，冷白顶灯在标尺表面投下固定的淡影，"
+        "落地镜映出空无一人的器械区，一切静止",                                 # s27 一切静止
+        "镜头缓缓推向跑步机与标尺，成排器械与落地镜在纵深里层层后退",           # s28 只写运镜
+        "替身双手扶住木梯横档，仰头望向墙顶，喉结微动，扶梯的手指收紧。",       # s40 看梯不爬
+        "目光从熄屏手机上抬起，眼睫抬得慢了半拍，望向车窗外",                   # 眼神 (手机不是手)
+        "总裁扶树皮的手稳住身体，握绳的手收紧，目光从脚下枝干移向整片绿海。",   # s36 细微变化
+        "立在栏杆旁远眺，冲锋衣帽檐被山风掀动，目光沿层叠山脊推向远方",         # 眼神「推」
+        "王石立于围挡内侧，身体正对工地，随后缓缓抬头望向横跨画面上部的塔吊吊臂",  # 「横跨」不是动作
+    ]
+    for m in dead:
+        assert B.dead_shot_issue(m), m
+    assert B.dead_shot_issue("") and B.dead_shot_issue(None)
+
+
+def test_dead_shot_rule_passes_visible_actions():
+    live = [
+        "总裁握刀的手举至肩高，叉腰的左手收紧，下颌绷住",          # 举
+        "老谭站在窗边背对书桌，抬手把空白笔记本合上拿在手里",       # 抬手 / 合上
+        "转过身，一只手搭在椅背上，另一手朝画面侧方自然递出",       # 句中「画面」不是运镜句
+        "他抬手压了一下衬衫下摆",                                   # 风句之外的主动动作
+        "一只手从膝上抬起悬在半空",                                 # 手部「抬起」
+        "传送带缓缓向前送动，前景三只机械臂依次下探对准包裹",       # 空镜的物件事件
+        "车厢顶灯熄灭又亮起",
+    ]
+    for m in live:
+        assert B.dead_shot_issue(m) is None, m
+    assert "看得见的动作" in B.DEAD_SHOT_MSG            # 报病也给药
+
+
+def test_adjacent_dup_rule():
+    msg = B.adjacent_dup_issue("替身双手扶住木梯横档，仰头望向墙顶",
+                               "双手扶住梯框，仰头望向墙顶，肩线绷紧")
+    assert msg and "仰头望向墙顶" in msg                  # s40/s41
+    assert "静立于黄线之后" in B.adjacent_dup_issue(
+        "男子静立于黄线之后", "男子背对画面静立于黄线之后")   # s9/s10
+    # 相同的只是名词 / 角色卡名, 动作不同 → 不算雷同
+    assert B.adjacent_dup_issue("总裁握刀的手垂在身侧", "总裁握刀的手举至肩高") is None
+    assert B.adjacent_dup_issue("翻开空白笔记本", "合上空白笔记本") is None
+    assert B.adjacent_dup_issue("观众替身·男推开门", "观众替身·男转过身",
+                                ["观众替身·男"]) is None
+    assert B.adjacent_dup_issue("", "转身") is None
+
+
+def test_dead_shot_rule_body_open_is_not_an_action():
+    """「双肩打开」= 坐直, 不是「打开门」(ep4 s8 重做版事件槽实锤)。"""
+    assert B.dead_shot_issue("他身体从前倾缓缓坐直，双肩向后打开，头随着坐直的动作抬正")
+    assert B.dead_shot_issue("他伸手打开车门，迈步走上站台") is None
+    assert B.dead_shot_issue("老谭伸手推开门") is None

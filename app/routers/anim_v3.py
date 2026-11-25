@@ -543,6 +543,12 @@ class DirectSaveBody(BaseModel):
     direct: dict[str, dict[str, Any]] = {}      # {sid: {size, cam{kind,dir,amp,speed}, motion, light}}
 
 
+def _live_direct(direct: dict[str, dict[str, Any]]) -> bool:
+    """1125 废镜闸/雷同闸只查新规则下产出的条目 (带非空 task = 1125 之后的 ④ 产出);
+    存量集的旧条目 (无 task; 手改保存会补空串) 不受新闸扰动。"""
+    return any(str((d or {}).get("task") or "") for d in direct.values())
+
+
 @router.post("/ep/{book_id}/{ep}/direct/save")
 def v3_direct_save(book_id: str, ep: int, body: DirectSaveBody):
     """保存 ④ 导演参数 (UI 手改或生成结果): 固化执行参数 + 复检 + 闸态。"""
@@ -597,7 +603,8 @@ def v3_direct_save(book_id: str, ep: int, body: DirectSaveBody):
                 d["station"] = v3_direct.station_for(d.get("cam"))
                 d["clause"] = v3_direct.cam_clause(d.get("cam"),
                                                    str(d.get("motion_en") or ""))
-        issues = v3_direct.validate(merged, list(shots.values()), v3.get("arcs") or [])
+        issues = v3_direct.validate(merged, list(shots.values()), v3.get("arcs") or [],
+                                    live=_live_direct(merged))
         v3["direct"] = merged
         v3["direct_issues"] = issues
         blocking = any(k != "弧级" for k in issues)
@@ -635,6 +642,9 @@ def v3_direct_reroll(book_id: str, ep: int, body: DirectRerollBody):
         merged[body.sid] = d
         v3_direct.clamp_move_slots(merged, shots)   # 1109: 单镜重掷同守 10s 物理限
         v3["direct"] = merged
+        # 1125: 单镜重掷同守相邻景别 — 批跑末尾的确定性换档 (direct._fix_adjacency)
+        # 单镜路此前漏了: 重掷镜只看自己, 掷完与前一镜同景别 (ep4 s14/s17/s24/s47 实锤)
+        v3_direct._fix_adjacency(merged, shots)
         # 批5: 重掷后单镜重译 — 新四元组的 motion/light 需要新 motion_en/light_en
         # (旧态覆盖 entry 丢 motion_en 且无恢复通道, 批4 empty_motion 闸拦死)
         from app.services.anim_pipeline.v3_pipeline.redo import retranslate
@@ -643,7 +653,8 @@ def v3_direct_reroll(book_id: str, ep: int, body: DirectRerollBody):
         d["station"] = v3_direct.station_for(d.get("cam"))
         d["clause"] = v3_direct.cam_clause(d.get("cam"),
                                            str(d.get("motion_en") or ""))
-        v3["direct_issues"] = v3_direct.validate(merged, shots, v3.get("arcs") or [])
+        v3["direct_issues"] = v3_direct.validate(merged, shots, v3.get("arcs") or [],
+                                                 live=_live_direct(merged))
         from app.services.anim_pipeline import shots as shots_mod
         shots_mod.save(doc)
     return {"sid": body.sid, "direct": d, "issues": v3["direct_issues"]}

@@ -168,3 +168,95 @@ def drama_cols(line_refs: Any, arc: dict[str, Any] | None,
         txt = str((line_of or {}).get(tn, {}).get("text") or "").strip()
         turn = f"L{tn} {txt[:40]}".strip()
     return beat, turn, str(arc.get("geography") or "")[:80]
+
+
+# ── 废镜闸 (1125 用户看片判词: 「什么都不动、只有衣服动的镜 = 废镜」) ─────────────
+# 事件槽必须有主体主动做的、看得见的动作。不算动作:
+#   眼神 (望/看/目光/凝视)、站坐姿 (静立/坐在)、风带动的衣物头发 (风吹衣摆/随呼吸轻晃)、
+#   细微肌肉变化 (手指收紧/喉结动/下颌绷住/手腕微微转动)、运镜 (镜头缓缓推向…)。
+# 实锤 (高效能 ep4 ④ 首版 48 镜 24 镜中招): s9「静立于黄线之后, 衣角被风掀动」/
+#   s27「一切静止」/ s28 事件槽只写了运镜 / s40·41「扶梯仰头望向墙顶」不爬。
+_STILL_RE = re.compile(r"静止|一动不动|纹丝不动|一切不动")
+_CAM_CLAUSE_RE = re.compile(
+    r"^(镜头|画面|取景|视角|运镜)|镜头(缓缓|慢慢|轻轻|逐渐|徐徐|微微)?.{0,3}(推|拉|摇|移|升|降|凑|压|追)")
+_WIND_RE = re.compile(r"随风|被风|风掀|风吹|风拂|山风|晨风|隧道风|的风|风轻轻|风持续|风掀起|"
+                      r"随呼吸|随车身|轻晃|轻摆|微晃|拂动|飘动|轻颤|微颤")
+_MICRO_RE = re.compile(r"(?:微微|轻轻)(?:转动|抬起|张开|晃动|摆动|侧|偏)")
+# 名词里带动作字 (跑步机的「跑」/ 拉杆的「拉」) — 先挖掉再匹配
+_DEAD_NOUN_RE = re.compile(r"跑步机|拉杆|推车|流水线|滑轨|转盘|弹簧|指南|拉链|推杆|拨盘|流苏|滚筒|"
+                           r"摇篮|拉手|流派")
+_ACTION_RE = re.compile(
+    r"(?<![不没未无])(?:走(?!廊)|跑|迈|跨出|跨过|跨进|跨上|跨下|跨向|跨步|踏上|踏进|踏出|踩|蹲|跪|趴|躺|爬|攀|跳|扑|躲|闪身|闪过"
+    r"|弯腰|俯身|俯下|起身|站起|坐下|直起身|挺直|挺起"
+    r"|转身|转过身|转过|回头|转头|侧头|扭头|偏头|点头|摇头|歪头"
+    r"|抬手|抬起手|举手|抬臂|伸手|伸出|伸向|探身|探手|下探|挥"
+    r"|推开|推倒|推门|推回|推去|推了|推动|推走"
+    r"|拉住|拉开|拉起|拉回|拉下|拉上|拉过|拉了|拉动|拽"
+    r"|按下|按住|按在|按了|按上|按回"
+    r"|拍下|拍在|拍了|拍桌|轻拍|敲|砸|扔|掷|抛|递出|递给|递了|接住|接过|捡|拾起|拎起"
+    r"|提起|举起|举至|举到|举过|举向|扛"
+    r"|放下|放到|放回|轻放|搁下|搁到"
+    r"|打开|关上|掀开|翻开|翻动|合上|撕|擦过|擦去|擦了|擦拭|擦掉|指向|指着|戳"
+    r"|捂|撑住|撑着|撑开|撑起|撑在|拨|拧|摘下|摘掉|脱下|脱掉|戴上"
+    r"|皱眉|咬牙|张嘴|咧嘴|抿|咬|舔|眨|睁大|眯起|叹|深吸|呼气|吸气"
+    r"|压下|斜压|压低|压向"
+    r"|落下|掉下|升起|滑落|滑下|滑向|滑过|滚动|滚落|转动|旋转|亮起|熄灭|滴|流|涌|喷|裂|碎"
+    r"|弹开|弹出|弹起|燃烧|融化|点了一下|点了点|点了下|抬起)")
+_PART_RE = re.compile(r"手(?!机)|臂|腕|掌|拳|肘")   # 「抬起」的手部语境 (手机不算)
+_BODY_OPEN_RE = re.compile(r"肩|胸|臂|手|腿|脚|步|姿势|身")   # 「双肩打开」≠「打开门」
+
+DEAD_SHOT_MSG = ("废镜风险: 事件槽里没有主体主动做的动作 (眼神/站姿/风吹衣摆/细微肌肉变化/运镜都不算) — "
+                 "写一个看得见的动作: 身体位移或关节动作 (迈步/转身/抬手/爬/推开门/放下…), "
+                 "空镜写一个正在发生的物件事件 (灯亮起/门被推开/纸页翻过)")
+
+
+def dead_shot_issue(motion: Any) -> str | None:
+    """事件槽废镜判定 (④ motion / ♻️ redo motion 共用)。有动作 → None; 否则给问题文案。"""
+    m = _DEAD_NOUN_RE.sub("◇", str(motion or ""))
+    if _STILL_RE.search(m):
+        return DEAD_SHOT_MSG
+    for raw in re.split(r"[，,。；;、]", m):
+        cl = raw.strip()
+        if not cl or _CAM_CLAUSE_RE.search(cl) or _WIND_RE.search(cl):
+            continue                          # 运镜句 / 风与呼吸带动的句: 不是主体的动作
+        cl = _MICRO_RE.sub("◇", cl)
+        for mm in _ACTION_RE.finditer(cl):
+            w = mm.group(0)
+            if w == "抬起" and not _PART_RE.search(cl):
+                continue                       # 眼睑/目光抬起 = 眼神
+            if w == "打开" and _BODY_OPEN_RE.search(cl):
+                continue                       # 双肩打开 = 坐直, 不是打开门
+            return None                        # 有一个看得见的动作就够
+    return DEAD_SHOT_MSG
+
+
+# ── 相邻镜雷同闸 (1125 实锤 ep4: s40/s41 两镜「双手扶梯仰头望向墙顶」只换景别;
+# s9/s10「静立于黄线之后」) — 事件槽的公共片段含眼神/站姿类动词且 ≥6 字 = 同一个动作演两遍。
+_DUP_VERB_RE = re.compile(r"望|看|目光|眼神|立|坐|站|停|靠|扶")
+_DUP_STRIP_RE = re.compile(r"[，,。；;、\s]")
+
+
+def _longest_common(a: str, b: str) -> str:
+    best = ""
+    for i in range(len(a)):
+        k = i + len(best) + 1
+        while k <= len(a) and a[i:k] in b:
+            best, k = a[i:k], k + 1
+    return best
+
+
+def adjacent_dup_issue(prev_motion: Any, motion: Any, names: Any = ()) -> str | None:
+    """相邻两镜事件槽雷同 → 问题文案; 不雷同 → None。names = 要先挖掉的卡名。"""
+    def _norm(x: Any) -> str:
+        t = str(x or "")
+        for n in sorted((str(n) for n in (names or ()) if n), key=len, reverse=True):
+            t = t.replace(n, "◇")
+        return _DUP_STRIP_RE.sub("", t)
+    a, b = _norm(prev_motion), _norm(motion)
+    if not a or not b:
+        return None
+    common = _longest_common(a, b)
+    if len(common) >= 6 and _DUP_VERB_RE.search(common):
+        return (f"与上一镜动作雷同「{common}」— 相邻镜必须换动作或换角度, "
+                "只换景别 = 同一个动作演两遍")
+    return None
