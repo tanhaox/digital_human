@@ -23,7 +23,10 @@ the Chinese scene description into ONE fluent English prompt segment. Rules:
    text; if the source mentions text on signs/labels, translate it as a blank surface).
 3. No style words, no quality words, no camera jargon beyond what the source says.
 4. Respond in json: {"en": "<English translation>"} — the en value is plain text,
-   no quotes inside, no explanation. (json key fixed as "en")"""
+   no quotes inside, no explanation. (json key fixed as "en")
+5. A character name beginning with 观众替身 is ONE stand-in person acting for the
+   viewer (not a crowd): render it as "the ... stand-in" and never use the words
+   audience / viewers / crowd for it."""
 
 _BOOK_HEAD: dict[str, tuple[str, str]] = {}   # book → (style_head_sha, en)
 _BOOK_HEAD_EMPTY: dict[str, tuple[str, str]] = {}  # book → (empty_head_sha, en) 1108 批A-3
@@ -78,12 +81,18 @@ def char_look_en(name: str, zh_look: str) -> tuple[str, str]:
             '{"name_en": "<pinyin or standard English name>", '
             '"look_en": "<the look description in English, keep ALL visual '
             'details including hair, glasses presence, clean-shaven face, '
-            'outfit colors>"}. Input:\n'
+            'outfit colors>"}. A name beginning with 观众替身 is ONE stand-in '
+            'person acting for the viewer: render it as "... stand-in" and never '
+            'use the words audience / viewers / crowd for it. Input:\n'
             f"Name: {name}\nLook: {zh_look}")
         ne = str(out.get("name_en") or "").strip() or name
         le = str(out.get("look_en") or "").strip() or zh_look
     except Exception:  # noqa: BLE001 — 翻译失败退中文 (名词串混排仍有效)
         return (name, zh_look)
+    # 1125 出口归一 (LLM 译名不稳: 同集替身锚名时有时无 audience) — 前置锚是主体权重
+    # 最高的位置, "Audience Stand-in" 在这里 = 点名画观众 (k2.drop_audience 同尺)
+    from .k2 import drop_audience
+    ne = drop_audience(ne)
     _LOOK_EN[key] = (ne, le)
     return (ne, le)
 
@@ -259,8 +268,9 @@ def thesis_en(book_title: str, thesis: str) -> str:
 
 def character_policy_en(book_title: str) -> str:
     """圣经角色纪律 EN 投影 (mtime 守卫, 同 h3.character_policy 的英文化)."""
-    from .h3 import character_policy
-    zh = character_policy(book_title)
+    from .h3 import character_policy, strip_cast_density
+    # 1125: 出场密度句 (规划层选角方针) 不进 K2 — 与 h3/r2v 同一类剥除
+    zh = strip_cast_density(character_policy(book_title))
     if not zh:
         return ""
     try:

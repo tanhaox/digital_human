@@ -230,6 +230,16 @@ FACE_IDENTITY_BAN = (
 # 圣经数据源不动)。
 _POLICY_SEG_RE = re.compile(r"[^。；;]*[。；;]?")
 
+# 1125 第三类召唤句: 出场密度句 — 各书圣经 character_policy 同构开头, 是写给规划层的
+# 选角方针 (「每集1-3个核心人物 (贯穿人物+情境角色)…协作场景渐增」「每镜保持2-4个
+# 角色」)。进渲染提示词 = 读成「每镜再画两三个配角」。证据口径 (ep4 人眼): 汇总方向
+# 一致 — s41 密度句在 2/14 单人 / 不在 8/12, 但隔着进程有混淆, 单因配对未测成 (1125
+# 两次显卡驱动错误中断); 按定义规划层方针不该进渲染层, 先收 K2。只认选角结构词 —
+# 「人物出场时必须露脸」这类渲染规则句不带这些词, 不在剥除面内。
+_CAST_DENSITY_RE = re.compile(
+    r"出场密度|出场策略|固定出场|每镜|每集|每场|核心人物|核心角色|情境角色|情境性配角|"
+    r"贯穿人物|协作场景")
+
 # 1108 批A-5 ②: 无人物镜 EN 种子词剥离 — s51 opening_desc "a man's hand…"
 # 把 "man" 送上桌, 视频中途长出眼镜+领带男 (p0 HAND-ONLY / p50 PERSON 实锤);
 # s54 全文零人物词仍冒 = 纯 per-seed 先验 (换 seed 重掷治, 不归文本通道)。
@@ -247,13 +257,22 @@ _FIG_SEED_RE = re.compile(
 _FIG_SEED_SUB = r"\1shapes"
 
 
+def strip_cast_density(cp: str) -> str:
+    """只剥出场密度句 (1125) — **K2 文生图工位专用**。h3/r2v 不接: 视频侧未验证
+    (1108 批A-4 人物镜两锁契约字节不动; 纪律只有密度一句时整行消失、密度与露脸规则
+    同句时连露脸规则一起剥 — test_h3_hand_person_gate 两道守卫实锤拦下)。"""
+    return _POLICY_SEG_RE.sub(
+        lambda m: "" if _CAST_DENSITY_RE.search(m.group(0)) else m.group(0), cp or "").strip()
+
+
 def _strip_policy_summon(cp: str) -> str:
     """剥 character_policy 的召唤句 (确定性, 零 LLM)。
 
     两类整句剥: ① 识别句 (含「识别」且含 名人/胡须/眼镜 — 正向点名);
     ② 任何框架下的面部毛词句 (无胡须/禁胡茬 这类否定句同样剥 — 1210 串旗
     机制: 禁句具象词被视频模型当正向提示; 视频层外观唯一事实源=Picture 1/
-    参考图 + identity lock, 文本不上桌零信息损失)。"""
+    参考图 + identity lock, 文本不上桌零信息损失)。
+    (出场密度句不在此剥 — 见 strip_cast_density, 仅 K2。)"""
     _BEARD = ("胡须", "胡子", "胡茬", "络腮胡", "山羊胡", "八字胡")
     def _drop(m):
         seg = m.group(0)

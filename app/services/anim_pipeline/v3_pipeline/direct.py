@@ -591,7 +591,37 @@ kept short (lighting stays continuous across neighboring shots). Plain faithful
 prose, no camera moves.
 When a vocabulary list is given, translate those zh words to EXACTLY those en
 words — never synonyms, never rewording; the same entity keeps one identical
-English wording across all shots of the arc."""
+English wording across all shots of the arc.
+A character name beginning with 观众替身 is ONE stand-in person acting for the
+viewer, not a crowd: render it as "the ... stand-in" and never use the words
+audience / viewers / crowd for it."""
+
+
+def _clean_en(text: str) -> str:
+    """④ 英译出口归一 (1125): 替身卡名「观众替身」译名里的 audience 摘词 — LLM 译名
+    不稳 (ep4 18 镜替身镜 11 镜带 audience, 其余译 the male stand-in), 规则只是减量,
+    落盘前 deterministic 归一; finalize / redo.retranslate 两写盘点同尺 (渲染层
+    k2.drop_audience 另有出口闸兜存量)。keyframe_en 进 K2 首帧、motion_en 进 H3
+    视频, 同一个词两头都不许出现。"""
+    from app.services.anim_pipeline.k2 import drop_audience
+    return drop_audience(text)
+
+
+# 英文画面句上限 (字符)。旧值 800: 中文上限 600 字的英译轻易超过, 尾部连半个单词被切
+# (1125 ep4 s29 实锤: 「瑜伽垫/哑铃」写在句尾 → ⑥ 词表闸永远不过, 补译三次都卡;
+# 盘账 ep1 11 镜 / ep4 7 镜触顶, 提示词里留着 "…halo on the gro" 这类半截词)。
+EN_MAX = 1800
+
+
+def _cap_en(text: str) -> str:
+    """英文画面句封顶: 超限在句界落刀 (. ! ? ; 后接空白), 每个词都完整;
+    前半段找不到句界 (超长单句) 才硬封顶。"""
+    t = str(text or "").strip()
+    if len(t) <= EN_MAX:
+        return t
+    head = t[:EN_MAX]
+    cut = max(head.rfind(x) for x in (". ", "! ", "? ", "; "))
+    return (head[:cut + 1] if cut >= EN_MAX // 2 else head).rstrip()
 
 
 def finalize(doc: dict[str, Any]) -> dict[str, Any]:
@@ -641,12 +671,12 @@ def finalize(doc: dict[str, Any]) -> dict[str, Any]:
         for s in todo:
             r = got.get(s["sid"])
             if r:
-                s["keyframe_en"] = str(r.get("keyframe_en") or "")[:800]
+                s["keyframe_en"] = _cap_en(_clean_en(str(r.get("keyframe_en") or "")))
                 s["opening_desc"] = s["keyframe_en"]     # v2 锚定链: 逐字同构
                 d = direct.get(s["sid"])
                 if d is not None:
                     if r.get("motion_en"):
-                        d["motion_en"] = str(r.get("motion_en"))[:400]
+                        d["motion_en"] = _clean_en(str(r.get("motion_en")))[:400]
                     # 批4 光影槽: ④ light 从死档变消费 (h3 opening 行尾软接线)
                     if r.get("light_en"):
                         d["light_en"] = str(r.get("light_en"))[:200]

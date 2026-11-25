@@ -324,3 +324,21 @@ def test_redo_qc_includes_cast_gate():
     import inspect
     src = inspect.getsource(v3redo.run)
     assert "cast_gate_issues" in src and "dead_shot_issue" in src
+
+
+def test_framing_gate_rides_merge_for_all_arcs():
+    """背影近景闸 (1125 ep4 s11 实锤): 与弧类型无关, 走 merge_case_issues 同一条旁挂
+    (③ 首写/手改/拆行/重做质检全覆盖); ③ 与重做提示词同带规则; 批内自检前移到生成时。"""
+    import inspect
+    s11 = "近景，地铁站台黄线之后，观众替身·男背对轨道而立，椭圆脸转向站台尽头"
+    shots = [{"sid": "s11", "arc_id": "A9", "keyframe_zh": s11},
+             {"sid": "s9", "arc_id": "A9",
+              "keyframe_zh": "地铁站台全景，画面近端是观众替身·男的完整全身背影"}]
+    arcs = [_arc(case=False)]                      # 非案例弧 (无 beats) 照样执法
+    out = v3shots.framing_issues(shots)
+    assert list(out) == ["s11"] and "中景或全景" in out["s11"][0]
+    assert list(v3shots.merge_case_issues({}, shots, arcs)) == ["s11"]
+    # 提示词只是减量: ③ 与重做两套写手规则同带
+    assert "不标近景/特写/中近景" in v3shots._SYS
+    assert "不标近景/特写/中近景" in v3redo._REDO_SYS
+    assert "back_close_issue" in inspect.getsource(v3shots._llm_fill)

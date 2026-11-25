@@ -1472,6 +1472,28 @@ def test_vocab_pipeline_contract():
     assert ST.project_v2(d_brand, blocks)["vocab_mismatch"] == {}
 
 
+def test_en_keyframe_cap_cuts_on_sentence_boundary():
+    """1125 (ep4 s29 ⑥ 词表闸死循环实锤): 旧版 [:800] 把长英译尾部连半个单词切掉 —
+    写在句尾的弧词表实体 (瑜伽垫/哑铃) 永远进不了英文; 盘账 ep1 11 镜 / ep4 7 镜触顶。
+    新版上限提到与中文 600 字相称的量级, 超限在句界落刀。"""
+    import inspect
+
+    import app.services.anim_pipeline.v3_pipeline.redo as VR
+    from app.services.anim_pipeline.v3_pipeline import direct as VD
+    short = "A man stands by the ladder. He lifts his foot."
+    assert VD._cap_en(short) == short                          # 不超限: 原样
+    assert VD._cap_en("") == "" and VD._cap_en(None) == ""
+    sent = "The stand-in bends over by the treadmill. "
+    out = VD._cap_en(sent * 60)                                 # ≈ 2500 字符
+    assert len(out) <= VD.EN_MAX and out.endswith(".")         # 句界落刀
+    assert out == " ".join([sent.strip()] * out.count("treadmill."))   # 每句都完整
+    one = "word " * 900                                         # 超长单句无句界: 硬封顶
+    assert len(VD._cap_en(one)) <= VD.EN_MAX
+    # 两个写盘点都走封顶 (源码级钉死: 新增第三写盘点时提醒同尺)
+    assert "_cap_en(" in inspect.getsource(VD.finalize)
+    assert "_cap_en(" in inspect.getsource(VR.retranslate)
+
+
 def test_finalize_motion_gate_and_light_en():
     """批4 事件槽+光影: motion_en 存在性强闸 — 缺 (非品牌) → 入补译批, 补后仍缺
     → 拒放行不落冻结戳 (旧态静默漏译收口); light_en 同批产出落 direct。"""
@@ -1597,6 +1619,31 @@ def test_h3_light_wire_and_thesis_scoping():
     assert "v3_cam_clause" in h3_src and "arc_thesis" in h3_src, \
         "v3 镜必须摘除 Narrative anchor (v3_cam_clause 键 = ⑥ 投影标记)"
     assert "v3_cam_clause" in inspect.getsource(R.run_shot)
+
+
+def test_k2_theme_anchor_scoped_like_h3(monkeypatch):
+    """1125: 「批4 立意摘除」只钉了 h3/r2v, K2 run_shot 漏网 — v3 镜仍逐镜注
+    Theme anchor (整弧隐喻含反题半句被点名: ep4 s11 隐喻「有人扫地」→ 站台多清洁工
+    4/4; s41「第二架梯子」→ 两架梯 3/3, 镜句明写「只有一架」照画)。K2 与 h3/r2v 同尺。"""
+    import inspect
+
+    from app.services.anim_pipeline import k2, k2_lang
+    k2_src = inspect.getsource(k2.run_shot)
+    assert "v3_cam_clause" in k2_src and "arc_thesis" in k2_src, \
+        "v3 镜必须摘除 Theme anchor (v3_cam_clause 键 = ⑥ 投影标记, 与 h3/r2v 同尺)"
+    # 注入通道: 空 = 零 Theme anchor (v3 镜); 有 = v2 镜维持
+    monkeypatch.setattr(k2_lang, "style_head_en", lambda bt: "HEAD-EN")
+    monkeypatch.setattr(k2_lang, "style_tail_en", lambda bt: "TAIL-EN")
+    monkeypatch.setattr(k2_lang, "thesis_en", lambda bt, th: f"LADDER-{th}")
+    style = {"style_prompt_head": "HEAD", "style_prompt_tail": "TAIL"}
+    kf = "中景，观众替身·男站在木梯旁，一只脚踩上最底横档"
+
+    def _p(th: str) -> str:
+        return k2.build_prompt("an EN scene", "测试书", style=dict(style), page="k2",
+                               lang="en", zh_scene=kf, thesis=th)
+
+    assert "Theme anchor: LADDER-梯子靠对墙" in _p("梯子靠对墙")
+    assert "Theme anchor" not in _p("")
 
 
 # ── 1108 用户令 (卡镜空镜底): 生图前锁定空镜底 — join × 批提示标记 × 规则15 ──

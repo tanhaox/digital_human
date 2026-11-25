@@ -23,7 +23,8 @@ CHARS_PER_SEC = 5.17                   # 语速锚 (1118 统一加速实锚: 110
                                        # 慢 13% + -0.8s- 标记 6 字符≈多算 1.3s)
 from app.services.speech_anchor import _spoken_count  # 口径唯一事实源
 # 1125 v3 导演改造 C: 叙事弧的「戏」(② 立意产出, 此处只读 — 一把尺见 beats.py)
-from .beats import drama_cols, is_case_arc, mental_hits, remap_beats_on_split, turn_no
+from .beats import (back_close_issue, drama_cols, is_case_arc, mental_hits,
+                    remap_beats_on_split, turn_no)
 SHOT_MIN_S, SHOT_MAX_S = 3.0, 7.5     # 正文镜密度带
 SLOT_MAX_S = 15.0                      # 槽位硬上限 (H3 I2VA 生成上限; 1106 用户令:
                                        # 槽位=K2/TTS/H3 共同轴, 任何镜不得超)
@@ -582,6 +583,8 @@ _SYS = """你是动画分镜的画师。给定「镜」清单 (镜号|所属弧�
     画面句写到几个人就画几个人, 每只手都写明属于谁 (接哪条手臂/袖口); 人物画**完整的
     一个人**, 禁「半个身位」这类夹生写法 (与角色锚打架会画成两个; 手部特写按规则 14
     只画局部); 前后景的虚化只用树叶/栏杆/桌角等物件, 不用别的人。
+    背影镜 (背影/背对) 用中景或全景, 不标近景/特写/中近景 (近景+背对+外观锚要脸 = 画成
+    「背影全身 + 无头半身」两个, ep4 s11 实锤); 要近景就写三分之四侧脸露脸。
 19. **空镜也要有事件** (1125 用户看片判词: 没意义的纯空镜): 没有人物的画面句写一个
     正在发生的物件事件或人的痕迹 (跑带积着灰/门开着一条缝/灯刚亮起/杯子还冒热气),
     禁纯静物陈列 (一台机器加一把尺子摆着 = 观众什么也读不到)。
@@ -795,7 +798,9 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
         # 1125 C: 案例弧镜的心理词/结果词同入批内自检 (出口闸前移到生成时)
         _mental = {sid: mental_hits(t)[:3] for sid, t in got.items()
                    if sid in _case and mental_hits(t)}
-        if n_big < need_big or short or _mental:
+        # 1125: 背影近景闸同入批内自检 (背影+近景档 = 同角色画成两个, 渲染层救不了)
+        _backclose = {sid: t for sid, t in got.items() if back_close_issue(t)}
+        if n_big < need_big or short or _mental or _backclose:
             probs = []
             if n_big < need_big:
                 probs.append(f"大场景 {n_big}/{len(batch)} (至少要 {need_big} 镜全景/俯瞰/辽阔环境)")
@@ -805,6 +810,9 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
                 probs.append("; ".join(
                     f"{sid} 画面句含心理/结果词 ({'/'.join(w)}) — 表演只写闭口的可见动作, "
                     "翻成手/眼/肩/嘴的动作" for sid, w in _mental.items()))
+            if _backclose:
+                probs.append("; ".join(f"{sid} {back_close_issue(t)}"
+                                       for sid, t in _backclose.items()))
             logger.info("[v3:shots] 批 %s 不达标 (%s), 补投一次", batch[0]["sid"], "; ".join(probs))
             try:
                 raw2 = get_llm_service().chat(
@@ -816,7 +824,8 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
                 ok2 = (sum(1 for t in got2.values() if is_big_scene(t)) >= need_big
                        and not any(t and len(t) < KF_MIN_CHARS for t in got2.values())
                        and not any(sid in _case and mental_hits(t)
-                                   for sid, t in got2.items()))
+                                   for sid, t in got2.items())
+                       and not any(back_close_issue(t) for t in got2.values()))
                 if ok2:
                     got = got2
             except Exception as exc:  # noqa: BLE001 — 补投失败沿用首版
@@ -938,13 +947,28 @@ def case_arc_issues(shots: list[dict[str, Any]],
     return out
 
 
+def framing_issues(shots: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """取景档位出口闸 (1125, 确定性): 背影近景 = 同角色画成两个 (beats.back_close_issue)。
+    与弧类型无关, 全镜执法; 走 merge_case_issues 同一条旁挂 (③ 首写/手改/拆行/重做质检)。"""
+    out: dict[str, list[str]] = {}
+    for s in shots:
+        if s.get("brand_card"):
+            continue
+        msg = back_close_issue(s.get("keyframe_zh"))
+        if msg:
+            sid = str(s["sid"])
+            out.setdefault(sid, []).append(f"{sid} {msg}")
+    return out
+
+
 def merge_case_issues(issues: dict[str, list[str]], shots: list[dict[str, Any]],
                       arcs: list[dict[str, Any]] | None) -> dict[str, list[str]]:
     """把案例弧出口闸并进 issues (与卡名闸同款旁挂; 同文去重; 弧级仍排后)。"""
-    for k, lst in case_arc_issues(shots, arcs).items():
-        for t in lst:
-            if t not in issues.setdefault(k, []):
-                issues[k].append(t)
+    for src in (case_arc_issues(shots, arcs), framing_issues(shots)):
+        for k, lst in src.items():
+            for t in lst:
+                if t not in issues.setdefault(k, []):
+                    issues[k].append(t)
     if ARC_LEVEL_KEY in issues:
         issues[ARC_LEVEL_KEY] = issues.pop(ARC_LEVEL_KEY)
     return issues
@@ -1247,6 +1271,7 @@ def fix_shot_text(doc: dict[str, Any], sids: list[str],
         # 1109 补: 卡名闸同步进复检 — 与页面条目同宇宙, 闸过了才许报 fixed
         out += _shot_feedback(probe, cast_gate_issues([probe], arcs, book_title))
         out += _shot_feedback(probe, case_arc_issues([probe], arcs))   # 1125 C 同理
+        out += _shot_feedback(probe, framing_issues([probe]))   # 1125 背影近景闸同理
         return out
 
     applied: dict[str, str] = {}

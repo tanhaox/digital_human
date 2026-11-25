@@ -45,6 +45,8 @@ _REDO_SYS = """你是动画分镜导演。给定若干镜 (镜号|当前画面�
     画面里只有一个人却画成两个): 画面句写到几个人就画几个人, 每只手都写明属于谁、
     连着哪条手臂; 前后景的虚化用树叶/栏杆/桌角等物件; 人物画完整的一个人
     (禁「半个身位」— 与角色锚打架会画成两个; 手部特写按规则 9 只画局部)。
+    背影镜 (背影/背对) 用中景或全景, 不标近景/特写/中近景 (近景+背对+外观锚要脸 = 画成
+    「背影全身 + 无头半身」两个, ep4 s11 实锤); 要近景就写三分之四侧脸露脸。
     相邻两镜的动作与机位角度至少换一样, 只换景别不算换。
 13. 角色卡名制 (同 ③ 规则 10/13, ep4 s27 实锤: 重写了选角却写成「男观众替身, 深灰连帽衫」
     = 卡名不入句 + 货不对版): 画面句里的角色必须用「本弧角色」列里的卡名原词指代
@@ -112,7 +114,7 @@ def redesign(doc: dict[str, Any], sids: list[str], note: str = "") -> dict[str, 
 
 def retranslate(doc: dict[str, Any], sids: list[str]) -> int:
     """单镜批重译英文 (冻结数据按镜保鲜): keyframe_en/opening_desc/motion_en/light_en。"""
-    from app.services.anim_pipeline.v3_pipeline.direct import _EN_SYS
+    from app.services.anim_pipeline.v3_pipeline.direct import _EN_SYS, _cap_en, _clean_en
     from app.services.llm_service import get_llm_service, _parse_json
     v3 = doc.get("v3") or {}
     shots = {s["sid"]: s for s in (v3.get("shots") or [])}
@@ -135,12 +137,12 @@ def retranslate(doc: dict[str, Any], sids: list[str]) -> int:
     for s in todo:
         r = got.get(s["sid"])
         if r and r.get("keyframe_en"):
-            s["keyframe_en"] = str(r["keyframe_en"])[:800]
+            s["keyframe_en"] = _cap_en(_clean_en(str(r["keyframe_en"])))   # 1125 出口归一+句界封顶, 与 finalize 同尺
             s["opening_desc"] = s["keyframe_en"]
             d = direct.get(s["sid"])
             if d is not None:
                 if r.get("motion_en"):
-                    d["motion_en"] = str(r["motion_en"])[:400]
+                    d["motion_en"] = _clean_en(str(r["motion_en"]))[:400]
                 # 批4 光影槽: 与 finalize 同口径 (h3 opening 行尾软接线)
                 if r.get("light_en"):
                     d["light_en"] = str(r["light_en"])[:200]

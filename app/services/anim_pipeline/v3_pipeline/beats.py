@@ -260,3 +260,20 @@ def adjacent_dup_issue(prev_motion: Any, motion: Any, names: Any = ()) -> str | 
         return (f"与上一镜动作雷同「{common}」— 相邻镜必须换动作或换角度, "
                 "只换景别 = 同一个动作演两遍")
     return None
+
+
+# ── 背影近景闸 (1125 配对实锤 ep4: 「近景…背对轨道而立」跨 6 个进程 26 张只有 2 张单人 —
+# 模型画成「背影全身 + 无头大半身」两个; 同弧背影全景 s9 各臂张张单人)。近景档 + 背对 +
+# 外观锚要脸 三者互斥, 渲染层清洗救不了, 只能在句子层拦: 背影词 + 句首近景档。
+_BACK_RE = re.compile(r"背影|背对|背向|后脑勺")
+_CLOSE_FRAMING_RE = re.compile(r"\s*(?:近景|特写|中近景)")
+BACK_CLOSE_MSG = ("背影镜标了近景档 (近景+背对+外观锚要脸 = 同角色画成两个; 背影中景/全景张张单人) — "
+                  "背影镜改中景或全景; 要近景就改三分之四侧脸露脸")
+
+
+def back_close_issue(keyframe_zh: Any) -> str | None:
+    """画面句背影近景判定 (③ 出口闸 / ♻️ redo 质检共用)。撞上 → 问题文案; 否则 None。"""
+    zh = str(keyframe_zh or "")
+    if _BACK_RE.search(zh) and _CLOSE_FRAMING_RE.match(zh):
+        return BACK_CLOSE_MSG
+    return None

@@ -137,7 +137,21 @@ _HAND_PAT = _re.compile(r"(?:男|女)性的?手|(?:他|她)的手|[一这那]只
 # 形态优先级: back > distant > partial (背影镜常带手词, 背影才是形态主语义)。
 _PRESENCE_BACK_RE = _re.compile(r"背影|背对|背向|后脑勺")
 _PRESENCE_DISTANT_RE = _re.compile(r"小如黑点|一个小点|小黑点")
-_PRESENCE_PARTIAL_RE = _re.compile(r"袖口|前臂|指尖|手腕|一双[^，。；]{0,14}手")
+# 1125 修 (七集 v3 画面句全集盘账): 旧判据「句中出现 袖口/前臂/指尖/手腕 即局部入画」
+# 在 v3 上大面积误判 — ③ 写手把 look 与动作细节内联进画面句 (「左手腕银色钢带手表」
+# 「袖口挽至小臂」「指尖停在纸面上方」「袖口与前臂清晰可见」), 68 镜被判局部, 真·局部
+# 入画只有 17 镜 (ep4 18 镜替身镜 8 镜中招而只有 1 镜是手部镜)。局部入画的判据是
+# **部位词带取景动词** (入画/占据画面/垂在画面/完整露出/从画面…伸入), 不是部位词本身。
+# 脚印/手机/书架/传送带「从画面…延伸」不沾部位词面; 「只有面部和左手被照亮」是光照
+# 句不是取景句 — 「只有/只留」不入取景词表。
+_PRESENCE_PARTIAL_RE = _re.compile(
+    r"手部特写"
+    r"|一双[^，。；]{0,14}手"
+    r"|(?:袖口|前臂|指尖|手腕|腕部|手臂|手(?!机|套|册|包|表|稿|镯|环|链)|小腿|脚(?!印|步))"
+    r"[^，。；]{0,12}(?:入画|占据画面|出现在画面|垂在画面|完整露出|从画面[^，。；]{0,8}[伸探垂])"
+    r"|(?:只以|只取|只拍|只现)[^，。；]{0,14}(?:袖口|前臂|指尖|手|腕|小腿|脚(?!印|步)|腿|臂)"
+    r"|构图聚焦[^，。；]{0,8}(?:袖口|前臂|手)"
+    r"|一截[^，。；]{0,8}(?:袖口|前臂)")
 # 形态律 (zh 路 fallback; EN 产线走 k2_lang.PRESENCE_LAW_EN, 语义逐条对齐)
 _PRESENCE_LAW = {
     "partial": ("。在场形态 (必须遵守): 每个角色在画面中只出现一次、按画面句原样呈现 — "
@@ -833,6 +847,19 @@ def _bible_hue(book_title: str) -> str:
         return ""
 
 
+# 1125 替身卡名「观众替身」: 译名 "audience stand-in" 里的 audience 被图像模型当真 —
+# 替观众出镜的**一个人**, 模型照 audience 画成一群: 前景背对镜头的人影、同角色第二个
+# 全身 (ep4 s40/s41 带 audience 的渲染跨进程 23 张零单人; 摘词后 8/8 单人 — 后者同时
+# 不挂书级纪律, 非单因对照)。只摘 "audience stand-in / audience surrogate" 里的
+# audience 一个词, 名字其余不动; 故事里真正的观众 ("an audience sat before him" /
+# "the audience seating") 不在匹配面内。
+_AUDIENCE_RE = _re.compile(r"(?i)\baudience\s+(?=stand-?ins?\b|surrogat)")
+
+
+def drop_audience(s: str) -> str:
+    return _AUDIENCE_RE.sub("", s or "")
+
+
 def _scene_eff(shot: dict[str, Any], book_title: str) -> str:
     """K2 画面句最终组装: 角色 look 前置 + 圣经主色调味尾 (render-time, 不入 doc).
 
@@ -911,13 +938,17 @@ def _scene_eff(shot: dict[str, Any], book_title: str) -> str:
                 pass
         # 1016 W1: 主色尾单源 (config.main_color_tint, 三拷贝收口)
         en += main_color_tint(_bible_hue(book_title), "en")
-        return en
+        # 1125 出口闸: look 锚名 + 画面句里的 "audience stand-in" 同摘 (存量 keyframe_en
+        # 未经 ④ 重译也干净; 镜级/书级串不论哪条路译的都过这一道)
+        return drop_audience(en)
     scene = _inject_char_looks(str(shot.get("image_prompt_zh") or ""), book_title)
     scene += main_color_tint(_bible_hue(book_title))  # 1016 W1: 主色尾单源
     # 1017 无脸根治: 圣经角色纪律进 K2 (逐字取书; 人物镜才挂)
     if _scene_has_person(scene, book_title):
-        from .h3 import character_policy  # 惰性: h3 顶部引 brand, 避免环
-        _cp = character_policy(book_title)
+        # 惰性: h3 顶部引 brand, 避免环
+        from .h3 import character_policy, strip_cast_density
+        # 1125: 出场密度句 (规划层选角方针) 不进 K2, zh 兜底路与 EN 路同尺
+        _cp = strip_cast_density(character_policy(book_title))
         if _cp:
             scene += f"。角色纪律(书级圣经, 必须遵守): {_cp}"
     return scene
@@ -1080,10 +1111,20 @@ def run_shot(shot: dict[str, Any], doc: dict[str, Any]) -> Path:
             logger.warning("[k2] %s 申报镜文字载体子句剔除 ×%d",
                            shot['shot_id'], _dropped2)
     from .h3 import arc_thesis  # 惰性: h3 顶部引 brand, 避免环
-    _thesis = arc_thesis(doc, str(shot.get("arc_id") or ""))
+    # 1125 主题锚摘除 (v3-scoped, 与 h3/r2v 同尺「批4 立意摘除」): v3 镜不注 Theme anchor —
+    # 弧隐喻是整弧的设计层资产 (含反题半句), 逐镜拼进 K2 = 镜句没写的人和物被点名
+    # (ep4 配对实锤: s11 隐喻「有人扫地」→ 站台多清洁工+地上地图, 摘锚后单人)。
+    # 判据两形同义: ⑥ 盖章投影镜带 v3_cam_clause 键 (h3/r2v 同款) / v3_k2 相位的
+    # _project_shot 镜不带该键但 doc 带 v3 命名空间 (1125 修: 旧写法只认前者 =
+    # v3_k2 路永不命中, 摘除空转)。
+    _thesis = ("" if ("v3_cam_clause" in shot or doc.get("v3")) else arc_thesis(
+        doc, str(shot.get("arc_id") or "")))
     # 1017 W7: K2 产线纯英 (用户令) — 组装串过翻译层 (镜级缓存), fail-open 退中文
     from . import k2_lang
     _scene_eff_en = k2_lang.ensure_en_prompt(shot, scene_eff)
+    # 1125 出口闸 (汇流点): 残镜兜底翻译路 (keyframe_en 空 → LLM 译) 不走
+    # _scene_eff 的 EN 支, 在真正进 CLIPTextEncode 前统一摘 audience (幂等)
+    _scene_eff_en = drop_audience(_scene_eff_en)
     # 1108 批A: 中文源传负词通道 (v2=image_prompt_zh, v3=keyframe_zh; EN 终串
     # 匹配不上中文角色名, cast 负词派生必须吃中文源)
     _zh_src = str(shot.get("image_prompt_zh") or shot.get("keyframe_zh") or "")

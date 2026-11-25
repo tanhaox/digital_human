@@ -320,3 +320,19 @@ def test_dead_shot_rule_body_open_is_not_an_action():
     assert B.dead_shot_issue("他身体从前倾缓缓坐直，双肩向后打开，头随着坐直的动作抬正")
     assert B.dead_shot_issue("他伸手打开车门，迈步走上站台") is None
     assert B.dead_shot_issue("老谭伸手推开门") is None
+
+
+def test_back_close_rule():
+    """背影近景闸 (ep4 s11 实锤: 近景+背对+外观锚要脸 = 同角色画成两个, 跨 6 个进程
+    26 张仅 2 张单人; 同弧背影全景 s9 张张单人)。只认画面句: 背影词 + 句首近景档。"""
+    s11 = "近景，地铁站台黄线之后，观众替身·男背对轨道而立，黑色短碎发微分，椭圆脸转向站台尽头"
+    assert B.back_close_issue(s11)
+    assert "中景或全景" in B.BACK_CLOSE_MSG                  # 报病也给药
+    assert B.back_close_issue("特写：老谭的背影停在脚印旁，冲锋衣下摆被风掀起")
+    assert B.back_close_issue(" 中近景，观众替身·男的背影立在黄线之后")
+    # 背影中景/全景 → 放行 (ep4 s9 实弹)
+    assert B.back_close_issue("地铁站台全景，画面近端是观众替身·男的完整全身背影") is None
+    assert B.back_close_issue("中景，观众替身·男背对画面望向窗外") is None
+    # 近景但不是背影 (侧脸/露脸) → 放行
+    assert B.back_close_issue("近景偏侧，观众替身·男靠在工位椅背上，眉心微蹙") is None
+    assert B.back_close_issue("") is None and B.back_close_issue(None) is None
