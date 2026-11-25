@@ -650,15 +650,41 @@ def _outfit_sig(look: str) -> "str | None":
 # (s5/s15/s20/s29 实锤; look 丰厚标准后姿态尾系统性出现而放大)。锚只管身份
 # (服/发/脸/道具), 姿态神态归各镜画面句。定妆照页用原 look 不受扰 (缺省姿态
 # 注入仍在)。子句粒度剥 (分隔符内含关键词的整子句)。
+# 1125 补 (用户令「补，连同 K2 锚一起改」): 原词表漏三种手部姿态写法 — 替身女
+# 「双手轻握包带」/弗兰克尔「右手自然垂放」/石油公司总裁「双手自然交叠于身前」
+# (高效能 9 卡 3 张剥后仍带一句手部姿态)。补两条形态规则: ①手/臂…垂放 (不裸收
+# 「垂放」二字 — 「长发垂放」是发型不是姿态); ②双手/两手/十指 + 握/交叠/合十/
+# 交叉/相扣 (双手做事=姿态)。单手+道具 (「右手拎棒球手套」「左手提托特包」
+# 「左手握笔记本」) 仍是道具锚, 不在此列。
 _ANCHOR_POSE_CLAUSE_RE = _re.compile(
     r"[，,；;][^，,；;]{0,24}?(?:站姿|坐姿|跪姿|蹲姿|行走|奔跑|插[在入]?裤袋|"
     r"手插|垂放身侧|双手交叠|抱胸|叉腰|神态|神情|表情|目光|眼神|含胸|垂头|"
-    r"仰头|望向|凝视|微笑|耸肩|摊手)[^，,；;]*")
+    r"仰头|望向|凝视|微笑|耸肩|摊手"
+    r"|(?:手|臂)[^，,；;]{0,6}?垂放"
+    r"|(?:双手|两手|十指)[^，,；;]{0,6}?(?:握|交叠|合十|交叉|相扣))"
+    r"[^，,；;]*")
 
 
 def _anchor_look(look: str) -> str:
     """look → K2 锚用串: 剥定妆照姿态/神态子句 (面部锚/服/发/道具全保留)。"""
     return _ANCHOR_POSE_CLAUSE_RE.sub("", str(look or "")).strip("，,；; ")
+
+
+WRITER_LOOK_MAX = 120   # 写手 (②③ LLM) look 摘要上限 (1108 批B: 40→120, 面部锚在尾部)
+
+
+def writer_look(look: str) -> str:
+    """look → 写手摘要 (② 立意选角 / ③ 画面句 / 一键修 / 拆行补写 共用): 与 K2 锚同尺。
+
+    1125 (v3 导演改造 A · 审计实锤「演员被外观卡锁住了表情」): 出图层 1112 起已剥
+    定妆照姿态/神态子句, 写手入口却一直拿 look 原文 — 规则 13「外观与卡 look
+    一致」+ 括注里的「嘴角带沉稳微笑」= 写手照抄 (EP1-3 非品牌镜 33 镜带卡内
+    表情词; 柯维 22/24: 口播讲怒气冲天, 画面句写「嘴角沉稳微笑收敛」)。
+    **先剥后截**: 旧版原文直截 120 — 高效能 9 卡 8 张超长被拦腰截断, 大学教授
+    1 张的面部锚「戴一副深棕色方框眼镜」断在「方」字 (写手看不到=眼镜漂移
+    上游因); 剥后 9 卡全部 ≤120 字, 身份全长可见。
+    无姿态子句的 look 输出与旧版 strip()[:120] 字节一致 (存量卡零扰动)。"""
+    return _anchor_look(str(look or "").strip())[:WRITER_LOOK_MAX]
 
 
 def _form_owner(zh: str, hit_names: "list[str]") -> "str | None":
@@ -916,7 +942,12 @@ def _warm_book_en(doc: dict[str, Any], arc_ids: set[str] | None = None) -> int:
     n = 0
     for nm, look, *_ in _char_looks(bt):
         if nm and look:
-            k2_lang.char_look_en(nm, look)
+            # 1125 预热同尺: _scene_eff EN 路按 _anchor_look(lk) 取译, 这里喂原文 =
+            # 带姿态/神态子句的卡 (高效能 9 卡中 8 张) sha 错位永不命中 → 预热
+            # 落空, 首次出场时在 GPU 循环内现译 (EP3 账本实锤: 3 次 look 译调用
+            # 夹在出图之间, 时间点 = 柯维/柯维儿子/弗兰克尔 三张带姿态子句的卡
+            # 首次出场; 无姿态子句的老谭零调用)
+            k2_lang.char_look_en(nm, _anchor_look(look))
             n += 1
     for fn in (k2_lang.style_head_en, k2_lang.style_head_empty_en,
                k2_lang.style_tail_en, k2_lang.character_policy_en):
@@ -936,7 +967,7 @@ def _warm_book_en(doc: dict[str, Any], arc_ids: set[str] | None = None) -> int:
         _bb = json.loads(_bible_cache_path(bt).read_text(encoding="utf-8"))
         _sn, _sl = _standin(_bb)
         if _sl and "皮肤" in _sl:
-            k2_lang.standin_look_en(_sl)
+            k2_lang.standin_look_en(_anchor_look(_sl))   # 1125: 同上, 与 _scene_eff 同尺
             n += 1
     except Exception:  # noqa: BLE001 — 无圣经/无替身 = 不预热
         pass

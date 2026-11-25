@@ -11,12 +11,19 @@
 弧型 (画面模式, 与 ③④ 消费):
   narr=叙事隐喻弧 / quote=书证镜(书的视角, 只限原话直出) / persona=人设镜(老谭亲身经历)
   hook=系列钩子 / cta=行动召唤 / brand=品牌位 — 后三者非叙事, 不占立意世界。
+
+叙事弧的「戏」(1125 v3 导演改造 B, 共用尺见 beats.py): 立意层只给一句「本弧讲什么」
+时, 没人决定转折在哪一句、谁看得见谁、观众该先知道什么 → ③④ 只能给每段口播配图。
+案例弧 (口播在讲一件有转折的事) 多产出 beats/turn_no/geography/audience_first;
+选角加确定性核对 (cast 必须是本弧口播点名的人物) + cast_wanted (点名而无卡 → 建议建卡)。
 """
 from __future__ import annotations
 
 import logging
 import time
 from typing import Any
+
+from .beats import dump_beats, norm_beats, norm_turn
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +112,9 @@ def build_skeleton(mods: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "line_count": len(m["lines"]),
             "est_s": est_seconds(m["lines"]),
             "narrative": "", "world": "", "metaphor": "", "cast": [], "vocab": [],
+            # 叙事弧的「戏」(1125 B): 空值 = 非案例弧, ③④ 走原路
+            "beats": {}, "turn_no": None, "geography": "", "audience_first": "",
+            "cast_wanted": [],
         })
     return arcs
 
@@ -162,12 +172,14 @@ def boundary_issues(arcs: list[dict[str, Any]],
     return issues
 
 
-_SYS = """你是短视频系列的分镜立意导演。输入是一集的稿件模块 (每行: 行号|语态|文本),
-以及系统已确定的弧切分骨架 (弧号|语态|行区间|行数)。你的任务**只做创作, 不改切分**:
+_SYS = """你是短视频系列的分镜立意导演。输入是系统已确定的弧切分骨架
+(弧号|语态|行区间|行数|摘录), 叙事弧另附逐行口播 (L行号|文本)。你的任务**只做创作, 不改切分**:
 
 为每个弧输出:
 - world: 视觉世界 (本弧画面构成的物理场景, 8-20 字; 书证弧=书的视角/引文排印,
-  人设弧=老谭出镜讲自己的亲身经历, 叙事弧=一个具体的物理装置世界)
+  人设弧=老谭出镜讲自己的亲身经历, 叙事弧=一个具体的物理装置世界)。
+  世界必须**能演出动作和变化** (门被推开/灯亮起/人走上前), 纯物件世界也一样 —
+  「一台跑步机加一把尺子」这类静物陈列拍不出东西 (1125 看片实锤: 没意义的纯空镜)。
 - metaphor: 立意核心, 必须写成 A=B 映射 (信任波动=三阶段路径…), 40-80 字
 - narrative: 本弧讲什么, 一句 15-30 字
 - cast: 本弧画面出场的角色卡名数组 — 只能从输入的「可用角色卡」名单里选;
@@ -176,6 +188,18 @@ _SYS = """你是短视频系列的分镜立意导演。输入是一集的稿件�
   5-10 条, 每条 {"zh":"登山杖","en":"trekking pole"}; zh 取本弧口播/画面必然
   出现的实体原词, en 给稳定直译 — 同一实体全弧同词 (③画面句/K2 图/英译
   三层同实体同词, 跨镜视觉一致的锚); 无实体可填 []
+- 叙事弧 (narr) 另判是不是**案例弧** — 口播在讲一件有人物、有刺激或有转折的事
+  (1125 v3 导演改造 B)。是案例弧才多给四样; 不是案例弧四样全留空
+  (beats={} / turn_no=null / geography="" / audience_first=""):
+  · beats: 本弧每一有效口播行 → 一个节拍, 行号为键; 节拍只准
+    讲解/铺垫/刺激/反应/转折/落点/概念。「转折」= 观众认知被扭转的那一行
+    (如 后来他才知道…), 全弧至多 1 行, 没有就不标
+  · turn_no: 标「转折」的行号; 没有转折填 null
+  · geography: 一句话站位 — 谁在画左画右、谁看得见谁; 只写口播或原书支持的
+    位置, 不编
+  · audience_first: 观众应该比画面里的人先知道什么 (一句话)
+- cast_wanted: 本弧口播点名、但「可用角色卡」里没有的人物身份词 (如 地铁上的
+  父亲), 每条 2-12 字; 没有填 []
 
 铁律:
 1. 相邻弧的视觉世界禁止重复 (轮换宪法)。
@@ -191,17 +215,28 @@ _SYS = """你是短视频系列的分镜立意导演。输入是一集的稿件�
 6. 视觉世界/vocab/隐喻禁依赖图内文字 (1108 源头治理): 招牌/屏幕字/白板/清单/
    报表/文件/告示/书页文字这类「没字就奇怪」的载体不选 — 隐喻必须能拍成无字
    画面 (用装置形态/动作/人物反应表达); vocab 不收文字载体实体。
+7. **选角必须被本弧口播点名** (1125 B, 系统逐名核对, 不符会打回重选): 卡名的姓
+   或名出现在本弧口播里才算点名 (卡「史蒂芬·柯维」— 口播有「柯维」); 口播只是
+   泛称的 (几个孩子/一位教授/路人) 不要硬绑一张具体的卡, 写进 cast_wanted。
+   观众替身卡 (口播的「你」) 与 老谭 (人设/行动召/品牌位) 不受此限。
 
 严格 JSON: {"arcs":[{"arc_id":"A1","narrative":"...","world":"...","metaphor":"...",
-"cast":["卡名"],"vocab":[{"zh":"登山杖","en":"trekking pole"}]}],"hints":["..."]}"""
+"cast":["卡名"],"vocab":[{"zh":"登山杖","en":"trekking pole"}],
+"beats":{"22":"讲解","24":"刺激"},"turn_no":null,"geography":"...",
+"audience_first":"...","cast_wanted":[]}],"hints":["..."]}"""
 
 
 def _card_catalog(book_title: str) -> dict[str, str]:
-    """圣经角色卡目录 (卡名→look 摘要≤40字); 无圣经=空 dict (cast pass 静默降级)."""
-    try:
-        import json
+    """圣经角色卡目录 (卡名→写手 look 摘要≤120字); 无圣经=空 dict (cast pass 静默降级).
 
-        from app.services.anim_pipeline.director2 import _bible_cache_path
+    1125 (v3 导演改造 A): 摘要走 k2.writer_look — 与 K2 锚同尺 (先剥定妆照
+    姿态/神态子句再截): ② 选角与 ③ 写手看到的都是身份 (服/发/脸/道具), 不带
+    定妆照表情。"""
+    import json
+
+    from app.services.anim_pipeline.director2 import _bible_cache_path
+    from app.services.anim_pipeline.k2 import writer_look  # 置于 try 外: 导入坏要炸出来
+    try:
         bible = json.loads(_bible_cache_path(book_title).read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 — 无圣经 = 无卡体系, 不炸
         return {}
@@ -211,7 +246,7 @@ def _card_catalog(book_title: str) -> dict[str, str]:
         if name:
             # 1108 批B: [:40]→[:120] 同 shots.card_catalog — 面部锚 (无胡须/眼镜)
             # 在 look 尾部, 截断=writer 看不到 (眼镜/胡子漂移上游因)
-            out[name] = str(c.get("look") or "").strip()[:120]
+            out[name] = writer_look(c.get("look"))
     return out
 
 
@@ -230,50 +265,188 @@ def ensure_persona_host(arcs: list[dict[str, Any]], cards: dict[str, str]) -> in
     return n
 
 
-def _llm_fill(arcs: list[dict[str, Any]], lines: list[dict[str, Any]],
-              book_title: str, ep: int) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    """LLM 创作层: 填 world/metaphor/narrative/cast; 失败抛异常由调用方退骨架。"""
-    from app.services.llm_service import get_llm_service, _parse_json
-    cards = _card_catalog(book_title)
+def _filter_cast(cast_raw: Any, cards: dict[str, str], aid: str,
+                 hints: list[str]) -> list[str]:
+    """cast 归一: 名单内卡名, 去重; 越界剔除并记 hint (② 产出 / 选角补投共用)。"""
+    if isinstance(cast_raw, str):
+        cast_raw = [cast_raw]
+    cast: list[str] = []
+    for nm in cast_raw or []:
+        nm = str(nm).strip()
+        if nm in cards and nm not in cast:
+            cast.append(nm)
+        elif nm:
+            hints.append(f"{aid} cast 越界剔除「{nm}」(不在卡名单)")
+    return cast
+
+
+def _norm_cast_wanted(raw: Any, cards: dict[str, str]) -> list[str]:
+    """cast_wanted 归一: 2-12 字身份词, 去重, ≤4; 已有卡能覆盖的不重复建议。"""
+    out: list[str] = []
+    for x in (raw if isinstance(raw, list) else []):
+        s = str(x or "").strip()[:12]
+        if len(s) < 2 or s in out or len(out) >= 4:
+            continue
+        if any(n in s or s in n for n in cards):      # 已有卡 (名或其姓/名段) 覆盖
+            continue
+        out.append(s)
+    return out
+
+
+def arc_text(arc: dict[str, Any], text_of: dict[int, str]) -> str:
+    """本弧口播全文 (选角核对的判定源; 含区间内所有有字行)。"""
+    return "".join(text_of.get(no, "") for no in
+                   range(int(arc.get("no_start") or 0), int(arc.get("no_end") or 0) + 1))
+
+
+def name_mentioned(name: str, text: str) -> bool:
+    """卡名在口播里算不算「点名」: 全名 / 「·」两侧的姓或名 (≥2 字) /
+    角色卡的名尾 2 字 (大学教授→口播「教授」; 石油公司总裁→「总裁」)。"""
+    n = str(name or "")
+    t = str(text or "")
+    if not n or not t:
+        return False
+    if n in t:
+        return True
+    if any(p in t for p in n.split("·") if len(p) >= 2):
+        return True
+    return len(n) >= 4 and n[-2:] in t
+
+
+# 选角核对的弧型: 叙事/书证/人设 (钩子/行动召/品牌位的 cast 是结构位, 不核)
+CAST_CHECK_TYPES = ("narr", "quote", "persona")
+
+
+def cast_mismatch(arc: dict[str, Any], text_of: dict[int, str]) -> list[str]:
+    """选角核对 (1125 B, 确定性零 LLM): cast 里本弧口播未点名的卡名。
+
+    豁免: 老谭 (人设弧主持, 口播说「我」) 与观众替身卡 (口播的「你」)。
+    实锤 (高效能 ep3 A3): 口播「几个孩子吵闹」被绑了「柯维儿子」(棒球衣卡)。"""
+    if str(arc.get("type") or "") not in CAST_CHECK_TYPES:
+        return []
+    text = arc_text(arc, text_of)
+    return [n for n in (arc.get("cast") or [])
+            if n != "老谭" and "替身" not in n and not name_mentioned(n, text)]
+
+
+def _fill_body(arcs: list[dict[str, Any]], lines: list[dict[str, Any]],
+               cards: dict[str, str], book_title: str, ep: int,
+               feedback: str = "") -> str:
+    """② 提示词正文: 骨架行 (弧号|语态|行区间|行数|摘录) + 叙事弧逐行口播 + 卡名单。"""
     text_of = {ln["no"]: str(ln.get("text") or "") for ln in lines}
-    body_lines = []
+    valid = effective_nos(lines)
+    body_lines: list[str] = []
     for a in arcs:
-        seg = " / ".join(text_of.get(no, "") for no in
-                         range(a["no_start"], min(a["no_end"], a["no_start"] + 6) + 1))
+        nos = [no for no in range(int(a["no_start"]), int(a["no_end"]) + 1)
+               if no in text_of and text_of[no].strip()]
+        seg = " / ".join(text_of.get(no, "") for no in nos[:7])
         body_lines.append(f'{a["arc_id"]}|{a["mode"]}|L{a["no_start"]}-L{a["no_end"]}'
                           f'|{a["line_count"]}行|{seg[:140]}')
+        if a.get("type") == "narr":
+            # 1125 B: 案例弧判读要看全弧逐行 (节拍按行标 — 旧版只喂摘录前 140 字)
+            body_lines += [f'    L{no}|{text_of[no]}'
+                           for no in nos if no in valid]
     card_block = ""
     if cards:
         card_block = ("\n可用角色卡 (卡名|look):\n"
                       + "\n".join(f"{n}|{look}" for n, look in cards.items()) + "\n")
-    body = f"《{book_title}》第{ep}集\n{card_block}\n" + "\n".join(body_lines)
+    return (f"《{book_title}》第{ep}集\n{card_block}\n" + "\n".join(body_lines)
+            + (f"\n\n{feedback}" if feedback else ""))
+
+
+def _llm_fill(arcs: list[dict[str, Any]], lines: list[dict[str, Any]],
+              book_title: str, ep: int) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """LLM 创作层: 填 world/metaphor/narrative/cast (+ 案例弧的「戏」); 失败抛异常由调用方退骨架。
+
+    1125 B: 叙事弧附全弧逐行口播; 选角核对 — cast 里口播未点名的卡 → 带反馈
+    补投一次 (只重选 cast/cast_wanted), 仍不符的留 hint 给人闸 (不替人删卡)。"""
+    from app.services.llm_service import _parse_json, get_llm_service
+    cards = _card_catalog(book_title)
+    text_of = {ln["no"]: str(ln.get("text") or "") for ln in lines}
+    valid = effective_nos(lines)
+    body = _fill_body(arcs, lines, cards, book_title, ep)
     raw = get_llm_service().chat(_SYS, body, model="flash", temperature=0.6,
                                  response_format={"type": "json_object"}, tag="v3_arcs")
     data = _parse_json(raw)
     out: dict[str, dict[str, Any]] = {}
     hints: list[str] = [str(h)[:120] for h in (data.get("hints") or [])][:6]
+    arc_of = {str(a["arc_id"]): a for a in arcs}
     for row in data.get("arcs") or []:
         aid = str(row.get("arc_id") or "")
         if not aid:
             continue
-        cast_raw = row.get("cast") or []
-        if isinstance(cast_raw, str):
-            cast_raw = [cast_raw]
-        cast: list[str] = []
-        for nm in cast_raw:
-            nm = str(nm).strip()
-            if nm in cards and nm not in cast:
-                cast.append(nm)
-            elif nm:
-                hints.append(f"{aid} cast 越界剔除「{nm}」(不在卡名单)")
-                hints = hints[:8]
+        cast = _filter_cast(row.get("cast"), cards, aid, hints)
+        # 叙事弧的「戏」: 节拍只收本弧有效行; 非叙事弧/非案例弧四样为空
+        beats: dict[int, str] = {}
+        turn: int | None = None
+        arc = arc_of.get(aid)
+        if arc is not None and arc.get("type") == "narr":
+            beats = norm_beats(row.get("beats"),
+                               valid & set(range(int(arc["no_start"]), int(arc["no_end"]) + 1)))
+            turn = norm_turn(row.get("turn_no"), beats)
+        wanted = _norm_cast_wanted(row.get("cast_wanted"), cards)
         out[aid] = {"narrative": str(row.get("narrative") or "")[:120],
                     "world": str(row.get("world") or "")[:40],
                     "metaphor": str(row.get("metaphor") or "")[:200],
                     "cast": cast,
                     # 批3 vocab: 实体对结构归一 (zh/en 皆非空, 去重, 上限 10)
-                    "vocab": _norm_vocab(row.get("vocab"))}
+                    "vocab": _norm_vocab(row.get("vocab")),
+                    "beats": dump_beats(beats), "turn_no": turn,
+                    "geography": str(row.get("geography") or "").strip()[:80],
+                    "audience_first": str(row.get("audience_first") or "").strip()[:80],
+                    "cast_wanted": wanted}
+    # 选角核对 (读的是本轮 LLM 新选的 cast, 不是骨架旧值): 未点名的卡 → 带反馈补投一次
+    def _miss(aid: str) -> list[str]:
+        return cast_mismatch({**arc_of[aid], "cast": out[aid]["cast"]}, text_of)
+
+    bad = {aid: miss for aid in out if aid in arc_of and (miss := _miss(aid))}
+    if bad:
+        _refill_cast(out, [arc_of[a] for a in bad], lines, cards, book_title, ep, bad)
+    for aid in bad:
+        still = _miss(aid)
+        if still:
+            hints.append(f"{aid} 选角与口播不符: {'、'.join(still)} (本弧口播未点名) — "
+                         "本页改选角, 或保留")
+    # 建议建卡 (补投后定稿再报 — 补投可能新点名人物): 建不建由人定
+    for aid, f in out.items():
+        if f.get("cast_wanted"):
+            hints.append(f"{aid} 建议建卡: {'、'.join(f['cast_wanted'])} (口播点名但无卡) — "
+                         "建不建由人定; 建卡后回本页绑进选角")
     return out, hints
+
+
+def _refill_cast(out: dict[str, dict[str, Any]], bad_arcs: list[dict[str, Any]],
+                 lines: list[dict[str, Any]], cards: dict[str, str],
+                 book_title: str, ep: int,
+                 bad: dict[str, list[str]]) -> None:
+    """选角补投 (一次): 只重选 cast / cast_wanted, 其余创作不动; 失败保持首版。"""
+    from app.services.llm_service import _parse_json, get_llm_service
+    fb = ("【上一版选角与口播不符, 只重选 cast 与 cast_wanted】\n"
+          + "\n".join(f"{aid}: {'、'.join(ns)} (本弧口播未点名)" for aid, ns in bad.items())
+          + "\n只从本弧口播点名的人物里选卡; 点名而没有卡的人物写进 cast_wanted; "
+            "没有合适的 cast 填 []。")
+    try:
+        raw = get_llm_service().chat(
+            _SYS, _fill_body(bad_arcs, lines, cards, book_title, ep, feedback=fb),
+            model="flash", temperature=0.3,
+            response_format={"type": "json_object"}, tag="v3_arcs")
+        rows = {str(r.get("arc_id") or ""): r
+                for r in (_parse_json(raw).get("arcs") or [])}
+    except Exception as exc:  # noqa: BLE001 — 补投失败保持首版, 人闸兜底
+        logger.warning("[v3:arcs] 选角补投失败 (保持首版): %s", exc)
+        return
+    for aid in bad:
+        r = rows.get(aid)
+        if not r:
+            continue
+        cast = _filter_cast(r.get("cast"), cards, aid, [])
+        # LLM 没回 cast 键 = 不改; 回了 (含 []) = 以补投为准
+        if "cast" in r:
+            out[aid]["cast"] = cast
+        if "cast_wanted" in r:
+            out[aid]["cast_wanted"] = _norm_cast_wanted(r.get("cast_wanted"), cards)
+        logger.info("[v3:arcs] %s 选角补投: %s → %s", aid, "、".join(bad[aid]),
+                    "、".join(out[aid]["cast"]) or "[]")
 
 
 def _norm_vocab(raw: Any) -> list[dict[str, str]]:
@@ -376,7 +549,15 @@ def run(job: dict[str, Any]) -> None:
                     a["cast"] = f["cast"]
                 if f.get("vocab"):
                     a["vocab"] = f["vocab"]
+                # 1125 B: 叙事弧的「戏」(非案例弧四样为空 = ③④ 走原路)
+                for k in ("beats", "turn_no", "geography", "audience_first", "cast_wanted"):
+                    if k in f:
+                        a[k] = f[k]
         logger.info("[v3:arcs] LLM 立意 %d/%d 弧 ✓", sum(1 for a in arcs if a["metaphor"]), len(arcs))
+        logger.info("[v3:arcs] 案例弧 %d (标了节拍) / 转折 %d 弧 / 建议建卡 %d 条",
+                    sum(1 for a in arcs if a.get("beats")),
+                    sum(1 for a in arcs if a.get("turn_no") is not None),
+                    sum(len(a.get("cast_wanted") or []) for a in arcs))
     except Exception as exc:  # noqa: BLE001 — LLM 失败退骨架, 人闸手填
         logger.warning("[v3:arcs] LLM 创作失败 (退骨架, 立意待手填): %s", exc)
 
@@ -409,6 +590,8 @@ def run(job: dict[str, Any]) -> None:
                      "with_metaphor": sum(1 for a in arcs if a["metaphor"]),
                      "with_cast": sum(1 for a in arcs if a.get("cast")),
                      "world_filled": world_filled,
-                     "missing_world": len(missing_worlds(arcs))}
+                     "missing_world": len(missing_worlds(arcs)),
+                     "case_arcs": sum(1 for a in arcs if a.get("beats")),
+                     "cast_wanted": sum(len(a.get("cast_wanted") or []) for a in arcs)}
     logger.info("[v3:arcs] %s ep%d: %d 弧 (执法问题 %d) → shots.json v3 ✓",
                 job["book_title"], job["ep"], len(arcs), len(issues))

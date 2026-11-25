@@ -261,18 +261,25 @@ def v3_shots_get(book_id: str, ep: int):
                       for no in s.get("line_refs") or [] if no in lines]
     cards = v3.get("cards") or []
     # 弧元信息随包下发: ③页按弧分块要显示 型/行号段/视觉世界 (缺失=写手无世界可继承, 要显形)
+    # 1125 B/C: 叙事弧的「戏」(节拍/转折/站位/观众先知/建议建卡) 随包 — ③④ 页按节拍显示
     arcs = [{k: a.get(k) for k in ("arc_id", "type", "mode", "no_start", "no_end",
-                                   "line_count", "est_s", "world", "metaphor")}
+                                   "line_count", "est_s", "world", "metaphor",
+                                   "beats", "turn_no", "geography", "audience_first",
+                                   "cast_wanted")}
             for a in (v3.get("arcs") or [])]
     # ④ 导演: 已填数据 + 景别预填 + 词表 (单一事实源 → UI 与 H3 壳同表)
     from app.services.anim_pipeline.v3_pipeline import shots as v3_shots_mod
     from app.services.anim_pipeline.v3_pipeline.shots import suggest_size
+    from app.services.anim_pipeline.v3_pipeline.beats import shot_beat
     from app.services.anim_pipeline.v3_pipeline import direct as v3_direct
     direct = v3.get("direct") or {}
+    _arc_of = {str(a.get("arc_id") or ""): a for a in (v3.get("arcs") or [])}
     for s in shots:
         d = direct.get(str(s["sid"]))
         s["direct"] = d
         s["size_guess"] = suggest_size(s.get("keyframe_zh"))
+        s["beat"] = shot_beat(s.get("line_refs"),
+                              _arc_of.get(str(s.get("arc_id") or "")))
     return {"shots": shots, "cards": cards, "arcs": arcs,
             "cam_defs": v3_direct.CAM_DEFS,
             "sizes": v3_direct.SIZES, "no_move": list(v3_direct.NO_MOVE),
@@ -434,6 +441,7 @@ def v3_shots_fix(book_id: str, ep: int):
     """
     from app.services.anim_pipeline.v3_pipeline.shots import (blankify_carriers,
                                                               has_blocking_issues,
+                                                              merge_case_issues,
                                                               strip_quoted_labels,
                                                               text_layer_issues)
     try:
@@ -451,6 +459,7 @@ def v3_shots_fix(book_id: str, ep: int):
         fixed += [x for x in f2 if x not in fixed]
         manual += m2
         issues = text_layer_issues(shots, book_title=book_title)  # 1109 令53: 圣经名入判定
+        merge_case_issues(issues, shots, v3.get("arcs"))  # 1125 C: 案例弧出口闸
         v3["shot_issues"] = issues
         v3.setdefault("gates", {})["shots"] = not has_blocking_issues(issues)
         from app.services.anim_pipeline import shots as shots_mod
@@ -548,10 +557,12 @@ def v3_direct_save(book_id: str, ep: int, body: DirectSaveBody):
         v3 = doc.setdefault("v3", {})
         shots = {s["sid"]: s for s in (v3.get("shots") or [])}
         merged = dict(v3.get("direct") or {})
+        arc_of = {str(a.get("arc_id") or ""): a for a in (v3.get("arcs") or [])}
         for sid, d in body.direct.items():
             if sid in shots and d:
-                old_en = str((merged.get(sid) or {}).get("motion_en") or "")
-                old_light = str((merged.get(sid) or {}).get("light_en") or "")
+                old = merged.get(sid) or {}          # 旧条目 (下一行即被替换, 先取)
+                old_en = str(old.get("motion_en") or "")
+                old_light = str(old.get("light_en") or "")
                 c = d.get("cam") or {}
                 merged[sid] = {"size": str(d.get("size") or "中景"),
                                "cam": v3_direct.law_cam({
@@ -565,6 +576,18 @@ def v3_direct_save(book_id: str, ep: int, body: DirectSaveBody):
                     merged[sid]["motion_en"] = old_en
                 if old_light:   # 批4 光影槽同款保真 (手改不清 light_en)
                     merged[sid]["light_en"] = old_light
+                # 1125 v3 导演改造 D: 戏字段不丢 — beat 以弧节拍为准重算 (行没变则
+                # 不变); task/performance 手改默认沿用, 页面传了才改
+                _sh = shots[sid]
+                merged[sid]["beat"] = v3_direct.shot_beat(
+                    _sh.get("line_refs"), arc_of.get(str(_sh.get("arc_id") or ""))) \
+                    or str(old.get("beat") or "")
+                merged[sid]["task"] = v3_direct._norm_task(d.get("task")) \
+                    or str(old.get("task") or "")
+                merged[sid]["performance"] = (
+                    str(d.get("performance") or "").strip()[:120]
+                    if d.get("performance") is not None
+                    else str(old.get("performance") or ""))
         # 执行参数随镜固化 (步数/工位/英文句 — 程序独占, LLM 无感)
         v3_direct.clamp_move_slots(merged, list(shots.values()))   # 1109: 超10s运镜强制降固定
         for sid, d in merged.items():
@@ -574,7 +597,7 @@ def v3_direct_save(book_id: str, ep: int, body: DirectSaveBody):
                 d["station"] = v3_direct.station_for(d.get("cam"))
                 d["clause"] = v3_direct.cam_clause(d.get("cam"),
                                                    str(d.get("motion_en") or ""))
-        issues = v3_direct.validate(merged, list(shots.values()))
+        issues = v3_direct.validate(merged, list(shots.values()), v3.get("arcs") or [])
         v3["direct"] = merged
         v3["direct_issues"] = issues
         blocking = any(k != "弧级" for k in issues)
@@ -602,7 +625,8 @@ def v3_direct_reroll(book_id: str, ep: int, body: DirectRerollBody):
         doc = _load_v3_doc(book_title, ep)
         v3 = doc.setdefault("v3", {})
         shots = v3.get("shots") or []
-        d = v3_direct.reroll_one(shots, v3.get("arcs") or [], body.sid)
+        d = v3_direct.reroll_one(shots, v3.get("arcs") or [], body.sid,
+                                 line_of={ln["no"]: ln for ln in (v3.get("lines") or [])})
         if not d:
             raise HTTPException(status_code=422, detail=f"镜不存在或未产出: {body.sid}")
         for k in ("steps", "station", "clause"):
@@ -619,10 +643,40 @@ def v3_direct_reroll(book_id: str, ep: int, body: DirectRerollBody):
         d["station"] = v3_direct.station_for(d.get("cam"))
         d["clause"] = v3_direct.cam_clause(d.get("cam"),
                                            str(d.get("motion_en") or ""))
-        v3["direct_issues"] = v3_direct.validate(merged, shots)
+        v3["direct_issues"] = v3_direct.validate(merged, shots, v3.get("arcs") or [])
         from app.services.anim_pipeline import shots as shots_mod
         shots_mod.save(doc)
     return {"sid": body.sid, "direct": d, "issues": v3["direct_issues"]}
+
+
+class RetranslateBody(BaseModel):
+    sids: list[str] = []
+
+
+@router.post("/ep/{book_id}/{ep}/direct/retranslate")
+def v3_direct_retranslate(book_id: str, ep: int, body: RetranslateBody):
+    """④ 定点补译 (1125): 按镜只重译 keyframe_en / motion_en / light_en。
+
+    ⑥ 词表闸打回「词表 zh 已入画而 en 未入译」时指路「④ 页补译」, 但此前补译
+    只挂在单镜重掷上 (为改一个译词要重掷整镜导演参数, EP4 s10/s33 实锤)。
+    画面句与导演参数不动, 冻结戳不摘。"""
+    from app.services.anim_pipeline.v3_pipeline.redo import retranslate
+    try:
+        book_id, book_title = anim_service.resolve_ep(book_id, ep)
+    except anim_service.AnimNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    _line_gate(book_title, ep)
+    with anim_service.ep_guard(book_id, ep):
+        doc = _load_v3_doc(book_title, ep)
+        v3 = doc.setdefault("v3", {})
+        known = {str(s["sid"]) for s in (v3.get("shots") or [])}
+        sids = [str(x) for x in body.sids if str(x) in known][:50]
+        if not sids:
+            raise HTTPException(status_code=422, detail="镜号不存在")
+        n = retranslate(doc, sids)
+        from app.services.anim_pipeline import shots as shots_mod
+        shots_mod.save(doc)
+    return {"sids": sids, "translated": n}
 
 
 class CamClauseItem(BaseModel):
@@ -1174,8 +1228,10 @@ def v3_shots_save(book_id: str, ep: int, body: ShotSaveBody):
                             "from": str(c.get("from") or "manual")}
                            for c in body.cards]
         from app.services.anim_pipeline.v3_pipeline.shots import has_blocking_issues
+        from app.services.anim_pipeline.v3_pipeline.shots import merge_case_issues
         from app.services.anim_pipeline.v3_pipeline.shots import text_layer_issues
         issues = text_layer_issues(list(cur.values()), book_title=book_title)  # 1109 令53
+        merge_case_issues(issues, list(cur.values()), v3.get("arcs"))  # 1125 C: 手改同受案例弧闸
         v3["shot_issues"] = issues
         v3.setdefault("gates", {})["shots"] = not has_blocking_issues(issues)
         from app.services.anim_pipeline import shots as shots_mod
@@ -1269,8 +1325,16 @@ def v3_concept_save(book_id: str, ep: int, body: ArcSaveBody):
         from app.services.anim_pipeline.v3_pipeline.arcs import est_seconds, TYPE_OF_MODE
         new_list: list[dict] = []
         n_edit = 0
+        # 1125 v3 导演改造 B: 行区间优先匹配 — ② 页「⬆合并」后前端把弧重编号再发回
+        # (旧 A4 变 A3), 按新 id 取旧弧 = 合并点之后整体错位一格 (narrative/cast/
+        # beats 这些页面不回传的字段全部后移)。行区间在旧弧里唯一, 先按区间找。
+        cur_range = {(int(a.get("no_start") or 0), int(a.get("no_end") or 0)): a
+                     for a in cur.values()}
         for row in body.arcs:
-            a = cur.get(str(row.get("arc_id") or ""))
+            _s, _e = row.get("no_start"), row.get("no_end")
+            a = (cur_range.get((int(_s), int(_e)))
+                 if _s is not None and _e is not None else None) \
+                or cur.get(str(row.get("arc_id") or ""))
             if not a:
                 continue
             for k in ("narrative", "world", "metaphor"):
@@ -1284,6 +1348,20 @@ def v3_concept_save(book_id: str, ep: int, body: ArcSaveBody):
                 vv = _norm_vocab(row["vocab"])
                 if vv != (a.get("vocab") or []):
                     a["vocab"] = vv
+                    n_edit += 1
+            # 1125 v3 导演改造 B: 选角可手改 — 选角核对不符 / 建议建卡后绑进选角 的
+            # 唯一出口 (此前 ② 页无选角编辑面, 只能重跑)。只认卡名单内的名, 去重
+            if row.get("cast") is not None:
+                from app.services.anim_pipeline.v3_pipeline.arcs import _card_catalog
+                _cards = _card_catalog(book_title)
+                _raw = row["cast"] if isinstance(row["cast"], list) else str(row["cast"]).split("、")
+                _cast: list[str] = []
+                for _nm in _raw:
+                    _nm = str(_nm or "").strip()
+                    if _nm in _cards and _nm not in _cast:
+                        _cast.append(_nm)
+                if _cast != list(a.get("cast") or []):
+                    a["cast"] = _cast
                     n_edit += 1
             # 结构编辑 (人闸: 合并/改型) — 只认合法值, 其余保留原值
             if row.get("type") in TYPE_OF_MODE.values() and row["type"] != a.get("type"):
@@ -1299,13 +1377,58 @@ def v3_concept_save(book_id: str, ep: int, body: ArcSaveBody):
             a["line_count"] = len(seg)
             a["est_s"] = est_seconds(seg)
             new_list.append(a)
+        # 1125 B: 合并后的弧把被并弧的节拍并进来 (节拍按行号标, 行号没变) —
+        # 再过一遍归一 (只收有效行, 转折至多一行)
+        from app.services.anim_pipeline.v3_pipeline import beats as _bd
+        from app.services.anim_pipeline.v3_pipeline.arcs import effective_nos
+        _valid = effective_nos(lines)
+        for a in new_list:
+            _s, _e = int(a["no_start"]), int(a["no_end"])
+            _bt = {int(k): str(v) for k, v in (a.get("beats") or {}).items()
+                   if str(k).isdigit() and _s <= int(k) <= _e}
+            for _o in cur.values():
+                if _o is a or not _o.get("beats"):
+                    continue
+                if int(_o.get("no_start") or 0) > _e or int(_o.get("no_end") or 0) < _s:
+                    continue                                  # 行区间不重叠
+                for _k, _v in (_o.get("beats") or {}).items():
+                    if str(_k).isdigit() and _s <= int(_k) <= _e:
+                        _bt.setdefault(int(_k), str(_v))
+                _ot = _o.get("turn_no")
+                if a.get("turn_no") is None and _ot is not None and _s <= int(_ot) <= _e:
+                    a["turn_no"] = _ot
+            if _bt:
+                _n = _bd.norm_beats(_bt, _valid)
+                a["beats"] = _bd.dump_beats(_n)
+                a["turn_no"] = _bd.norm_turn(a.get("turn_no"), _n)
+        # 1125 防误删 (API 只发部分弧实锤: 未发的弧被当「被并弧」整体删除, 其余 16 弧
+        # 的立意/节拍/选角一枪全没): 保存会让口播行失去弧归属 → 拒绝且不落盘
+        # (先查后改: 重编号与写回都在这之后)。页面保存恒发全量弧 (合并后被并弧的行
+        # 已归入前一弧), 不触发。
+        _lost = [i for i in boundary_issues(new_list, lines) if "未归属任何弧" in str(i)]
+        if _lost:
+            raise HTTPException(status_code=409, detail=(
+                f"保存被拒 (未落盘): 会让 {len(_lost)} 段口播行不属于任何弧 "
+                f"({_lost[0]}…) — 弧清单须发全量 (只改个别弧也要带上其余弧); "
+                "合并弧请用页面「⬆合并」"))
         # 重编号 (合并后序号连续) + 时间序
         new_list.sort(key=lambda x: int(x["no_start"]))
         for i, a in enumerate(new_list, 1):
             a["arc_id"] = f"A{i}"
-        v3["arcs"] = new_list
         issues = boundary_issues(new_list, lines)
+        v3["arcs"] = new_list
         v3["arc_issues"] = issues
+        # 1125 B: 选角核对提示随保存重算 — 改对了红字即消 (陈旧提示误导实锤);
+        # 仍不符的保留 (不替人删卡)
+        from app.services.anim_pipeline.v3_pipeline.arcs import cast_mismatch
+        _text_of = {ln["no"]: str(ln.get("text") or "") for ln in lines}
+        _hints = [h for h in (v3.get("arc_hints") or []) if "选角与口播不符" not in str(h)]
+        for a in new_list:
+            _miss = cast_mismatch(a, _text_of)
+            if _miss:
+                _hints.append(f"{a['arc_id']} 选角与口播不符: {'、'.join(_miss)} "
+                              "(本弧口播未点名) — 本页改选角, 或保留")
+        v3["arc_hints"] = _hints
         v3.setdefault("gates", {})["arcs"] = not issues
         from app.services.anim_pipeline import shots as shots_mod
         shots_mod.save(doc)

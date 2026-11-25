@@ -166,12 +166,21 @@ function renderBlocks() {
     const wCell = !needWorld
       ? `<span class="world na" title="${esc(wTitle)}">— 非叙事位</span>`
       : `<span class="world${world ? '' : ' miss'}" title="${esc(wTitle)}">${world ? esc(world) : '⚠ 缺视觉世界'}</span>`;
+    // 1125: 案例弧的「戏」(② 产出, 只读): 转折行 + 站位 + 观众先知 — 写手/导演按它写
+    const hasBeats = !!(a.beats && Object.keys(a.beats).length);
+    const dramaTip = [a.turn_no != null ? `转折行 L${a.turn_no}` : '',
+      a.geography ? '站位：' + a.geography : '',
+      a.audience_first ? '观众先知：' + a.audience_first : ''].filter(Boolean).join(' · ');
+    const drama = hasBeats
+      ? `<span class="drama" title="${esc(dramaTip)}">🎭 ${a.turn_no != null ? `转折 L${a.turn_no}` : '案例弧'}${a.geography ? ' · ' + esc(a.geography) : ''}</span>`
+      : '';
     out.push(`<section class="arc" data-type="${esc(type)}" data-arc="${esc(aid)}">
       <header class="ah">
         <span class="aid">${esc(aid)}</span>
         <span class="atype">${esc(TYPE_ZH[type] || type)}</span>
-        ${a.no_start ? `<span class="lspan">L${a.no_start}–${a.no_end}</span>` : ''}
+        ${a.no_start ? `<span class="lspan">L${a.no_start}–L${a.no_end}</span>` : ''}
         ${wCell}
+        ${drama}
         <span class="est">${shots.length} 镜 · ~${est}s</span>
       </header>
       ${shots.map(shotBlock).join('')}
@@ -222,6 +231,7 @@ function shotBlock(s) {
     <div class="sh">
       <span class="sid">${esc(s.sid)}</span>
       <span class="dur">~${s.est_s}s</span>
+      ${s.beat ? `<span class="beat b-${esc(s.beat)}" title="本镜节拍 (② 立意标的「戏」): ${esc(s.beat)}">${esc(s.beat)}</span>` : ''}
       ${srcBadge}
       ${iss.length ? `<span class="qcdot" title="${esc(iss.join(' | '))}"></span>` : ''}
       <span class="flex1"></span>

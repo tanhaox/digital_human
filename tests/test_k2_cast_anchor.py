@@ -286,3 +286,4 @@ def test_scene_eff_presence_qualifier_only_owner(monkeypatch):
         blk_end = out.find(")", blk_start)
         assert back not in out[blk_start:blk_end]
     assert "史蒂芬·柯维 (" in out and "桑德拉 (" in out  # 三锚都在
+

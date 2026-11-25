@@ -46,11 +46,15 @@ def redesign(doc: dict[str, Any], sids: list[str], note: str = "") -> dict[str, 
     motion = 图与事件脱节, s4 新图无笔而事件层仍抬笔实锤)。
     返回 {sid: {"zh": 新画面句, "motion": 新主体运动}} (只含成功镜)。"""
     from app.services.llm_service import get_llm_service, _parse_json
+    from app.services.anim_pipeline.v3_pipeline.beats import drama_cols, is_case_arc
+    from app.services.anim_pipeline.v3_pipeline.shots import _CASE_ADDENDUM
     v3 = doc.get("v3") or {}
     shots = {s["sid"]: s for s in (v3.get("shots") or [])}
     arcs = {a["arc_id"]: a for a in (v3.get("arcs") or [])}
     direct = v3.get("direct") or {}
-    rows = []
+    line_of = {ln["no"]: ln for ln in (v3.get("lines") or [])}
+
+    items = []
     for sid in sids:
         s = shots.get(sid)
         if not s:
@@ -58,14 +62,24 @@ def redesign(doc: dict[str, Any], sids: list[str], note: str = "") -> dict[str, 
         a = arcs.get(str(s.get("arc_id") or "")) or {}
         why = note or str((s.get("k2") or {}).get("error") or "")[:80] or "画面不满意, 换构图方案"
         bd = " [卡底:口播叠大字卡,必须无人物空镜/简单静物]" if s.get("card_backdrop") else ""
-        rows.append(f'{sid}|{str(s.get("keyframe_zh") or "")[:160]}'
-                    f'|{str((direct.get(sid) or {}).get("motion") or "")[:80]}'
-                    f'|{str(a.get("world") or "")[:24]}'
-                    f'|{str(a.get("narrative") or "")[:30]}|{why}{bd}')
-    if not rows:
+        items.append((sid, s, a, f"{why}{bd}"))
+    if not items:
         return {}
+    # 1125 C: 案例弧镜带 本镜节拍|转折行|站位 三列 + 案例弧规则 (与 ③ 首写同尺);
+    # 本弧角色列恒在 (同 ③); 多了案例列才加表头行
+    has_case = any(is_case_arc(a) for _, _s, a, _w in items)
+    rows = [f'{sid}|{str(s.get("keyframe_zh") or "")[:160]}'
+            f'|{str((direct.get(sid) or {}).get("motion") or "")[:80]}'
+            f'|{str(a.get("world") or "")[:24]}'
+            f'|{str(a.get("narrative") or "")[:30]}|{why}'
+            + ("|" + "|".join(drama_cols(s.get("line_refs"), a, line_of)) if has_case else "")
+            for sid, s, a, why in items]
+    if has_case:
+        rows.insert(0, "镜号|当前画面句|当前主体运动|视觉世界|本弧讲什么|重做原因"
+                       "|本镜节拍|转折行|站位")
     raw = get_llm_service().chat(
-        _REDO_SYS, "\n".join(rows), model="pro", temperature=0.7,
+        _REDO_SYS + (_CASE_ADDENDUM if has_case else ""), "\n".join(rows),
+        model="pro", temperature=0.7,
         response_format={"type": "json_object"}, tag="v3_redo")
     out: dict[str, dict] = {}
     for r in (_parse_json(raw).get("shots") or []):
@@ -151,7 +165,9 @@ def run(job: dict[str, Any], sids: list[str], to_image: bool = True,
     from app.services.anim_pipeline import shots as shots_mod
     from app.services.anim_pipeline.v3_pipeline import k2 as v3k2
     from app.services.anim_pipeline.v3_pipeline.shots import (keyframe_camera_issues,
+                                                              merge_case_issues,
                                                               text_layer_issues)
+    from app.services.anim_pipeline.v3_pipeline.beats import is_case_arc, mental_hits
 
     doc = shots_mod.load_doc(job["book_title"], job["ep"])
     v3 = doc.setdefault("v3", {})
@@ -173,14 +189,24 @@ def run(job: dict[str, Any], sids: list[str], to_image: bool = True,
             d = direct.get(sid)
             if d is not None:
                 d["motion"] = g["motion"]
+                # 1125 D: 人物镜事件槽=performance (④ 同源) — 重做换了事件槽, 表演同步
+                if d.get("performance"):
+                    d["performance"] = g["motion"]
 
     _apply(new_zh)
 
     # 文字层质检 + 运镜词闸 (改动镜): 不过 → 带反馈补投一次
     iss = text_layer_issues(shots, book_title=str(job.get("book_title") or ""))
+    merge_case_issues(iss, shots, v3.get("arcs"))   # 1125 C: 案例弧出口闸同入
     cam_hit = {sid: keyframe_camera_issues(by_sid[sid].get("keyframe_zh"))
                for sid in new_zh}
-    bad = [sid for sid in new_zh if iss.get(sid) or cam_hit[sid]]
+    # 1125 C/D: 案例弧镜的事件层 (motion) 同禁心理词 — 表演只写可见动作
+    arc_of = {str(a.get("arc_id") or ""): a for a in (v3.get("arcs") or [])}
+    m_hit = {sid: mental_hits((direct.get(sid) or {}).get("motion"))
+             for sid in new_zh
+             if is_case_arc(arc_of.get(str(by_sid[sid].get("arc_id") or "")))
+             and mental_hits((direct.get(sid) or {}).get("motion"))}
+    bad = [sid for sid in new_zh if iss.get(sid) or cam_hit[sid] or m_hit.get(sid)]
     if bad:
         job["progress"] = {"done": 1, "total": 3, "current": f"质检补投 {len(bad)} 镜"}
         parts = []
@@ -190,6 +216,9 @@ def run(job: dict[str, Any], sids: list[str], to_image: bool = True,
             if cam_hit[sid]:
                 parts.append(f"{sid}: 画面句混运镜词 {'/'.join(cam_hit[sid])}"
                              " — 只画定格, 运镜归导演层")
+            if m_hit.get(sid):
+                parts.append(f"{sid}: 主体运动含心理/结果词 {'/'.join(m_hit[sid][:3])}"
+                             " — 翻成手/眼/肩/嘴的可见动作")
         fb = "; ".join(parts)
         fix = redesign(doc, bad, note=f"上一版不达标: {fb}")
         _apply(fix)

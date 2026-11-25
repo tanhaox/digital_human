@@ -22,6 +22,8 @@ CHARS_PER_SEC = 5.17                   # 语速锚 (1118 统一加速实锚: 110
                                        # /tempo 读数同源 — 旧 4.5+原始len 双重偏差:
                                        # 慢 13% + -0.8s- 标记 6 字符≈多算 1.3s)
 from app.services.speech_anchor import _spoken_count  # 口径唯一事实源
+# 1125 v3 导演改造 C: 叙事弧的「戏」(② 立意产出, 此处只读 — 一把尺见 beats.py)
+from .beats import drama_cols, is_case_arc, mental_hits, remap_beats_on_split, turn_no
 SHOT_MIN_S, SHOT_MAX_S = 3.0, 7.5     # 正文镜密度带
 SLOT_MAX_S = 15.0                      # 槽位硬上限 (H3 I2VA 生成上限; 1106 用户令:
                                        # 槽位=K2/TTS/H3 共同轴, 任何镜不得超)
@@ -557,6 +559,9 @@ _SYS = """你是动画分镜的画师。给定「镜」清单 (镜号|所属弧�
    不得给角色新增卡片 look 之外的五官特征 — 卡 look 无眼镜就不画眼镜, 卡 look
    写「下巴光洁无胡须」就不画胡茬; 发型与服装色以卡 look 为准, 弧内每镜同角色
    外观连续一致 (面部特征漂移=废片级不一致)。
+   **look 只锁发型、脸、眼镜、胡须、服装; 表情与姿态由本镜口播讲到的情节决定,
+   不从 look 抄** (1125 v3 导演改造·A: 审计实锤「演员被外观卡锁住了表情」—
+   口播讲怒气冲天, 画面句还写「嘴角沉稳微笑收敛」= 跑戏)。
 14. **手部镜袖口锚** (1108 批A-5: s52/s55 K2 首帧断手实锤 — 画面句只写孤手,
    图上腕部无来处, 视频全程断手漂浮): 画面句出现手/手部特写/手部动作时, 必须写明
    袖口或前臂来处 (颜色接角色卡 look, 如: 深红色冲锋衣的袖口与前臂), 禁孤立悬空手。
@@ -572,6 +577,24 @@ _SYS = """你是动画分镜的画师。给定「镜」清单 (镜号|所属弧�
    空镜静物**禁搁笔** — 一支笔/钢笔/铅笔搁放=书写邀请, 视频会造人来执笔
    (规则12 同因: 静物有笔=邀请函)。
 17. 每条只输出画面句, 严格 JSON: {"shots":[{"sid":"s1","keyframe_zh":"..."}]}"""
+
+# 1125 v3 导演改造 C: 案例弧规则 — 批内含案例弧的镜才追加 (非案例弧/存量: 提示词字节不变)。
+# ③ 首写 / 一键修 / ♻️ 重做 三处同一段 (一把尺)。
+_CASE_ADDENDUM = """
+
+【案例弧规则 — 「本镜节拍」列非空的镜必须遵守 (违反即打回)】
+C1. 刺激镜 (节拍=刺激) 画刺激源本身, 让刺激源入画 (吵闹的孩子/推门进来的人/亮起的灯),
+    不只画被刺激的那个人。
+C2. 转折镜 (节拍=转折) 画转折发生后观众该看见的第一帧 — 新出现的人或物已经在画里,
+    不是转折前的旧状态。
+C3. 表演只写闭口的可见动作: 心理词和结果词 (怒/慌/愣住/转为同情/自卑/明白…) 一律翻成
+    手/眼/肩/嘴/身体的动作 (如: 攥起的拳头砸在桌上、猛地转过身去、一把推开门、
+    抬手指向窗外、肩膀塌下去);
+    人物不开口说话、不做口型。
+C4. 画面不复述旁白: 旁白已经说出口的不必再画一遍, 画旁白没说的那一面 (口播讲结论,
+    画面给细节; 口播讲评价, 画面给动作)。
+C5. 「站位」列是本弧的站位事实 (谁在画左画右、谁看得见谁), 画面句必须与之一致;
+    「转折行」列是本弧的认知扭点, 供你判断本镜在它之前还是之后。"""
 
 # 运镜词黑名单 (规则 8 的执法词表; 景别词不算)
 KEYFRAME_CAM_WORDS = ("镜头", "机位", "跟拍", "平移", "推近", "拉远", "摇镜",
@@ -685,6 +708,8 @@ def _batch_prompt(batch: list[dict[str, Any]], arc_of: dict[str, dict],
                   line_of: dict[int, dict], zone_of: dict[str, str],
                   cards: dict[str, str] | None = None) -> str:
     rows = []
+    # 1125 C: 批内有案例弧的镜 → 多三列 (存量/非案例批: 行格式与旧版字节一致)
+    _has_case = any(is_case_arc(arc_of.get(s["arc_id"])) for s in batch)
     for s in batch:
         a = arc_of.get(s["arc_id"]) or {}
         text = str(s.get("narration") or "")[:100]
@@ -698,13 +723,17 @@ def _batch_prompt(batch: list[dict[str, Any]], arc_of: dict[str, dict],
                 f"{n}({cards[n]})" if cards and n in cards else n for n in _cast)
         # 本弧实体词表 (批3 vocab): zh=en 对 — ③画面句用原词, 英译同实体同词
         vocab_txt = "、".join(f'{v["zh"]}={v["en"]}' for v in (a.get("vocab") or []))
+        # 1125 C: 案例弧镜多三列 (本镜节拍|转折行|站位); 混批里的非案例镜留空对齐列数
+        _dr_txt = "|" + "|".join(drama_cols(s.get("line_refs"), a, line_of)) if _has_case else ""
         rows.append(f'{s["sid"]}{tag}|{a.get("world", "")}|{a.get("metaphor", "")[:60]}|'
-                    f'{str(a.get("narrative") or "")[:40]}|{cast_txt}|{vocab_txt}|{text}|{s["est_s"]}s')
+                    f'{str(a.get("narrative") or "")[:40]}|{cast_txt}|{vocab_txt}|{text}|{s["est_s"]}s'
+                    f'{_dr_txt}')
     quota = batch_quota(batch, zone_of)
     # narrative (本弧讲什么) 必须进提示 — 实锤 s2: 只给世界+隐喻, 写手不知道
     # 弧的叙事任务, 画面接不住口播爆点 (客户拍桌画成了一个人发呆)
     return (quota + "\n" if quota else "") \
-        + "镜号|视觉世界|立意|本弧讲什么|本弧角色|本弧实体|口播原文|目标时长\n" \
+        + "镜号|视觉世界|立意|本弧讲什么|本弧角色|本弧实体|口播原文|目标时长" \
+        + ("|本镜节拍|转折行|站位" if _has_case else "") + "\n" \
         + "\n".join(rows)
 
 
@@ -739,6 +768,10 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
                 sys_p += "\n\n【特区宪法 — 钩子/行动召镜必须遵守】\n" + str(ZONE_RULES)
             except Exception:  # noqa: BLE001
                 pass
+        # 1125 C: 案例弧镜 → 追加案例弧规则 (刺激源入画/转折后第一帧/表演只写可见动作/不复述旁白)
+        _case = {s["sid"] for s in batch if is_case_arc(arc_of.get(s["arc_id"]))}
+        if _case:
+            sys_p += _CASE_ADDENDUM
         prompt = _batch_prompt(batch, arc_of, line_of, zone_of, cards)
         raw = get_llm_service().chat(sys_p, prompt,
                                      model="pro", temperature=0.6,
@@ -750,12 +783,19 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
         need_big = max(1, -(-len(batch) // 4))
         n_big = sum(1 for t in got.values() if is_big_scene(t))
         short = [sid for sid, t in got.items() if t and len(t) < KF_MIN_CHARS]
-        if n_big < need_big or short:
+        # 1125 C: 案例弧镜的心理词/结果词同入批内自检 (出口闸前移到生成时)
+        _mental = {sid: mental_hits(t)[:3] for sid, t in got.items()
+                   if sid in _case and mental_hits(t)}
+        if n_big < need_big or short or _mental:
             probs = []
             if n_big < need_big:
                 probs.append(f"大场景 {n_big}/{len(batch)} (至少要 {need_big} 镜全景/俯瞰/辽阔环境)")
             if short:
                 probs.append(f"{'/'.join(short)} 画面句不足 {KF_MIN_CHARS} 字")
+            if _mental:
+                probs.append("; ".join(
+                    f"{sid} 画面句含心理/结果词 ({'/'.join(w)}) — 表演只写闭口的可见动作, "
+                    "翻成手/眼/肩/嘴的动作" for sid, w in _mental.items()))
             logger.info("[v3:shots] 批 %s 不达标 (%s), 补投一次", batch[0]["sid"], "; ".join(probs))
             try:
                 raw2 = get_llm_service().chat(
@@ -765,7 +805,9 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
                 got2 = {str(r.get("sid")): str(r.get("keyframe_zh") or "")[:600]
                         for r in (_parse_json(raw2).get("shots") or [])}
                 ok2 = (sum(1 for t in got2.values() if is_big_scene(t)) >= need_big
-                       and not any(t and len(t) < KF_MIN_CHARS for t in got2.values()))
+                       and not any(t and len(t) < KF_MIN_CHARS for t in got2.values())
+                       and not any(sid in _case and mental_hits(t)
+                                   for sid, t in got2.items()))
                 if ok2:
                     got = got2
             except Exception as exc:  # noqa: BLE001 — 补投失败沿用首版
@@ -855,6 +897,48 @@ def has_blocking_issues(issues: dict[str, list[str]] | None) -> bool:
     而弧级 (人物/景深配额) 在 v3 是全集口径的长期目标, 会永久挡路。
     """
     return any(v for k, v in (issues or {}).items() if k != ARC_LEVEL_KEY)
+
+
+def case_arc_issues(shots: list[dict[str, Any]],
+                    arcs: list[dict[str, Any]] | None) -> dict[str, list[str]]:
+    """案例弧出口闸 (1125 C, 确定性 — 提示词只是减量, 出口闸才是主防线):
+
+    ① 案例弧镜的画面句含心理词/结果词 → 镜级 (拦闸; 一键修带反馈重写);
+    ② 弧标了转折行却没有转折镜 → 弧级 (策略提醒, 不拦闸)。
+    没有 beats 的弧 (非案例/存量) 零执法。"""
+    arc_of = {str(a.get("arc_id") or ""): a for a in (arcs or [])}
+    out: dict[str, list[str]] = {}
+    for s in shots:
+        a = arc_of.get(str(s.get("arc_id") or "")) or {}
+        if s.get("brand_card") or not is_case_arc(a):
+            continue
+        hits = mental_hits(str(s.get("keyframe_zh") or ""))
+        if hits:
+            sid = str(s["sid"])
+            out.setdefault(sid, []).append(
+                f"{sid} 画面句含心理/结果词 ({'/'.join(hits[:4])}) — 表演只写闭口的可见动作: "
+                "翻成手/眼/肩/嘴的动作 (如 搭在膝上的手收紧、下颌绷住、目光收回)")
+    for aid, a in arc_of.items():
+        tn = turn_no(a)
+        if tn is None or not is_case_arc(a):
+            continue
+        if not any(str(s.get("arc_id") or "") == aid and not s.get("audio_muted")
+                   and tn in (s.get("line_refs") or []) for s in shots):
+            out.setdefault(ARC_LEVEL_KEY, []).append(
+                f"弧 {aid} 转折行 L{tn} 不在任何镜内 — 检查装包/屏弃 (转折镜缺失 = 戏没有拐点)")
+    return out
+
+
+def merge_case_issues(issues: dict[str, list[str]], shots: list[dict[str, Any]],
+                      arcs: list[dict[str, Any]] | None) -> dict[str, list[str]]:
+    """把案例弧出口闸并进 issues (与卡名闸同款旁挂; 同文去重; 弧级仍排后)。"""
+    for k, lst in case_arc_issues(shots, arcs).items():
+        for t in lst:
+            if t not in issues.setdefault(k, []):
+                issues[k].append(t)
+    if ARC_LEVEL_KEY in issues:
+        issues[ARC_LEVEL_KEY] = issues.pop(ARC_LEVEL_KEY)
+    return issues
 
 
 def text_layer_issues(shots: list[dict[str, Any]],
@@ -985,13 +1069,19 @@ def text_layer_issues(shots: list[dict[str, Any]],
 # ── 1109 用户令: 问题要给解法 — 一键修 (LLM 定点重写) / 一键拆行 ────────
 
 def _look_catalog(book_title: str) -> dict[str, str]:
-    """圣经角色卡 look 摘要 ({卡名: look[:120]}) — run()/fix/拆行共用的组装件。"""
-    try:
-        import json as _json
+    """圣经角色卡 look 摘要 ({卡名: 写手摘要≤120字}) — run()/fix/拆行共用的唯一组装件。
 
-        from app.services.anim_pipeline.director2 import _bible_cache_path
+    1125 (v3 导演改造 A): 摘要走 k2.writer_look (与 K2 锚同尺: 先剥定妆照
+    姿态/神态子句再截) — 旧版喂 look 原文, 卡上「嘴角带沉稳微笑」被规则 13
+    照抄进画面句 (柯维 24 镜 22 镜带微笑; 口播讲怒气冲天, 画面句写「嘴角沉稳
+    微笑收敛」)。卡名闸 (cast_gate_issues) 只取键, 剥词对它零影响。"""
+    import json as _json
+
+    from app.services.anim_pipeline.director2 import _bible_cache_path
+    from app.services.anim_pipeline.k2 import writer_look  # 置于 try 外: 导入坏要炸出来
+    try:
         bible = _json.loads(_bible_cache_path(book_title).read_text(encoding="utf-8"))
-        return {str(c.get("name") or "").strip(): str(c.get("look") or "").strip()[:120]
+        return {str(c.get("name") or "").strip(): writer_look(c.get("look"))
                 for c in (bible.get("characters") or [])
                 if str(c.get("name") or "").strip()}
     except Exception:  # noqa: BLE001 — 无圣经 = 空目录 (行内不注 look)
@@ -1074,6 +1164,7 @@ def fix_shot_text(doc: dict[str, Any], sids: list[str],
     # 反馈退化「画面不满意」, LLM 只能化妆式微调, 页面条目永不消失
     for _sid, _lst in cast_gate_issues(shots, arcs, book_title).items():
         iss_all.setdefault(_sid, []).extend(_lst)
+    merge_case_issues(iss_all, shots, arcs)   # 1125 C: 案例弧出口闸同入 (心理词要带反馈重写)
     # 1109 令54 补: 弧级问题 (分区人物配额「补 sN/sN」) 分发为点名镜反馈
     _cast_by_sid = {str(s.get("sid")): (arc_of.get(s.get("arc_id")) or {}).get("cast") or []
                     for s in shots}
@@ -1111,14 +1202,21 @@ def fix_shot_text(doc: dict[str, Any], sids: list[str],
                            "(不在 80-200 字窗) — 保场景保构图写满 80 字以上, "
                            "用环境/光影/前后景细节补足")
             fb = "; ".join(_fb) or "画面不满意"
+            # 1125 C: 案例弧镜多三列 (与 ③ 首写同列同尺 — 修复也要知道本镜节拍/站位)
+            _dr_txt = ("|" + "|".join(drama_cols(s.get("line_refs"), a, line_of))
+                       if _has_case else "")
             rows.append(
                 f'{s["sid"]}{tag}|{a.get("world", "")}|{str(a.get("metaphor") or "")[:60]}|'
                 f'{str(a.get("narrative") or "")[:40]}|{cast_txt}|{vocab_txt}|{text}|'
-                f'{s.get("est_s")}s|{str(s.get("keyframe_zh") or "")[:160]}|{fb}')
-        return ("镜号|视觉世界|立意|本弧讲什么|本弧角色|本弧实体|口播原文|目标时长|旧画面句|质检问题\n"
-                + "\n".join(rows))
+                f'{s.get("est_s")}s{_dr_txt}|{str(s.get("keyframe_zh") or "")[:160]}|{fb}')
+        return ("镜号|视觉世界|立意|本弧讲什么|本弧角色|本弧实体|口播原文|目标时长"
+                + ("|本镜节拍|转折行|站位" if _has_case else "")
+                + "|旧画面句|质检问题\n" + "\n".join(rows))
 
+    _has_case = any(is_case_arc(arc_of.get(s.get("arc_id"))) for s in todo)
     sys_p = _SYS
+    if _has_case:      # 1125 C: 修复同样受案例弧规则约束 (心理词问题就是它打回的)
+        sys_p += _CASE_ADDENDUM
     if any(zone_of.get(str(s.get("sid"))) == "hook" for s in todo):
         try:
             from app.services.anim_pipeline.hook_zone import ZONE_RULES
@@ -1139,6 +1237,7 @@ def fix_shot_text(doc: dict[str, Any], sids: list[str],
         out = _shot_feedback(probe, text_layer_issues([probe], book_title))
         # 1109 补: 卡名闸同步进复检 — 与页面条目同宇宙, 闸过了才许报 fixed
         out += _shot_feedback(probe, cast_gate_issues([probe], arcs, book_title))
+        out += _shot_feedback(probe, case_arc_issues([probe], arcs))   # 1125 C 同理
         return out
 
     applied: dict[str, str] = {}
@@ -1171,6 +1270,7 @@ def fix_shot_text(doc: dict[str, Any], sids: list[str],
     issues = text_layer_issues(shots, book_title)
     for sid, lst in cast_gate_issues(shots, arcs, book_title).items():
         issues.setdefault(sid, []).extend(lst)
+    merge_case_issues(issues, shots, arcs)    # 1125 C
     v3["shot_issues"] = issues
     v3.setdefault("gates", {})["shots"] = not has_blocking_issues(issues)
     unfixed = {sid: _shot_feedback(by_sid[sid], issues)
@@ -1230,6 +1330,7 @@ def _apply_splits(doc: dict[str, Any], targets: dict[int, tuple[str, str]],
         start, end = start + before, end + before + inside
         a["no_start"], a["no_end"] = start, end
         a["line_count"] = max(0, end - start + 1)
+        remap_beats_on_split(a, targets)   # 1125 C: 节拍按行号标, 拆行后同步漂移
     old_by_refs = {tuple(x.get("line_refs") or []): x for x in shots}
     shots2, warns = pack_shots(arcs, new_lines)
     for s2 in shots2:
@@ -1246,6 +1347,7 @@ def _apply_splits(doc: dict[str, Any], targets: dict[int, tuple[str, str]],
     issues = text_layer_issues(shots2, book_title)
     for k2, lst in cast_gate_issues(shots2, arcs, book_title).items():
         issues.setdefault(k2, []).extend(lst)
+    merge_case_issues(issues, shots2, arcs)   # 1125 C
     v3["shot_issues"] = issues
     v3["shot_warnings"] = warns
     v3.setdefault("gates", {})["shots"] = not has_blocking_issues(issues)
@@ -1469,13 +1571,9 @@ def run(job: dict[str, Any]) -> None:
     if n_brand:
         logger.info("[v3:shots] 品牌镜骨架注入 %d 镜 (零 LLM)", n_brand)
     # 卡目录 (批1 选角): 弧 cast → prompt 列 + 卡名闸
-    card_catalog: dict[str, str] = {}
-    if bible:
-        # 1108 批B: [:40]→[:120] — 老谭 look 89 字, "下巴光洁无胡须"在尾部被
-        # 截断丢失 = writer 看不到面部锚 (s6 K2 胡茬上游因之一)
-        card_catalog = {str(c.get("name") or "").strip(): str(c.get("look") or "").strip()[:120]
-                        for c in (bible.get("characters") or [])
-                        if str(c.get("name") or "").strip()}
+    # 1125 (导演改造 A): 内联的第三份 look[:120] 原文目录收口到 _look_catalog —
+    # 写手入口 (② 选角/③ 首写/一键修/拆行补写) 一把尺, 不再各抄一份原文截断
+    card_catalog: dict[str, str] = _look_catalog(job["book_title"])
     filled = n_brand
     try:
         filled += _llm_fill(shots, arcs, line_of, job, card_catalog or None)
@@ -1494,6 +1592,7 @@ def run(job: dict[str, Any]) -> None:
     for sid, lst in cast_gate_issues(
             shots, arcs, str(job.get("book_title") or "")).items():
         issues.setdefault(sid, []).extend(lst)
+    merge_case_issues(issues, shots, arcs)    # 1125 C: 案例弧出口闸 (心理词/转折镜)
     n_issue = sum(len(v) for v in issues.values())
 
     v3["shots"] = shots

@@ -14,6 +14,16 @@ import logging
 import time
 from typing import Any
 
+# 1125 v3 导演改造 D: 叙事弧的「戏」(② 立意产出, 此处只读 — 一把尺见 beats.py)
+from .beats import (
+    MOVE_BEATS,
+    drama_cols,
+    is_case_arc,
+    mental_hits,
+    shot_beat,
+    turn_no,
+)
+
 logger = logging.getLogger(__name__)
 
 # ── CAMERA_LAW 运镜律 (1107 立律 — 十二~十四轮全族实测法典化, 单一事实源) ──
@@ -77,6 +87,8 @@ CAM_DEFS: dict[str, dict[str, Any]] = {
 NO_MOVE = ("待定", "固定")
 SIZES = ("大场景", "全景", "中景", "近景", "特写")
 BIG_SIZES = ("大场景", "全景")
+# 1125 v3 导演改造 D: 每镜的任务 (封闭枚举, 与 cam 同款「LLM 吐枚举, 程序执法」)
+TASKS = ("改变情绪", "推进动作", "施加压力")
 
 _known_family = {"push", "pan", "tilt", "track", "arc"}
 # import 期穷尽执法 (1106 同则, 1107 扩律字段): 漂移当场崩, 不可能静默
@@ -192,9 +204,14 @@ def station_for(cam: dict[str, Any] | None) -> str:
 
 # ── 校验 (确定性; 生成时执法 + 人闸复核同尺) ───────────────────────────
 
-def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]]
-             ) -> dict[str, list[str]]:
-    """导演层校验: 枚举/槽长/固定镜纪律/相邻景别/配额。返回 {sid: [issue…]}。"""
+def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]],
+             arcs: list[dict[str, Any]] | None = None) -> dict[str, list[str]]:
+    """导演层校验: 枚举/槽长/固定镜纪律/相邻景别/配额。返回 {sid: [issue…]}。
+
+    arcs (1125 D): 案例弧镜另查三条戏律 — task 枚举 / motion 禁心理词 / 运镜只给
+    主体状态改变的节拍; 弧级查「每弧转折镜存在」。不传 arcs 或弧无 beats =
+    存量口径 (零扰动)。"""
+    arc_of = {str(a.get("arc_id") or ""): a for a in (arcs or [])}
     out: dict[str, list[str]] = {}
     by_arc: dict[str, list[dict]] = {}
     prev_size = ""
@@ -240,6 +257,19 @@ def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]]
         if size == prev_size:
             iss.append(f"与相邻镜景别相同 ({size}) — 至少换一档")
         prev_size = size
+        # 1125 D: 案例弧镜的三条戏律 (没有节拍的镜 = 非案例/存量, 跳过)
+        beat = shot_beat(s.get("line_refs"), arc_of.get(str(s.get("arc_id") or "")))
+        if beat:
+            if str(d.get("task") or "") not in TASKS:
+                iss.append(f"task「{d.get('task') or '空'}」不在枚举内 — "
+                           f"只准 {'/'.join(TASKS)}")
+            _mh = mental_hits(d.get("motion"))
+            if _mh:
+                iss.append(f"motion 含心理/结果词 ({'/'.join(_mh[:3])}) — "
+                           "翻成手/眼/肩/嘴的可见动作 (人物闭口)")
+            if kind not in NO_MOVE and beat not in MOVE_BEATS:
+                iss.append(f"节拍「{beat}」镜只准固定 — 运镜只给 {'/'.join(MOVE_BEATS)} "
+                           "镜 (主体状态改变才动)")
         if iss:
             out[sid] = iss
         by_arc.setdefault(str(s.get("arc_id") or ""), []).append(
@@ -262,6 +292,14 @@ def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]]
         if n_move > MAX_MOVE_PER_ARC:
             out.setdefault("弧级", []).append(
                 f"弧 {aid} 运镜镜 {n_move} 个 > {MAX_MOVE_PER_ARC} (运镜是叙事工具不是默认)")
+    # 1125 D: 每弧转折镜存在 — 案例弧标了转折行, 就该有一镜节拍是转折
+    for aid, a in arc_of.items():
+        tn = turn_no(a)
+        if tn is None or not is_case_arc(a):
+            continue
+        if not any(str(s.get("arc_id") or "") == aid and not s.get("audio_muted")
+                   and tn in (s.get("line_refs") or []) for s in shots):
+            out.setdefault("弧级", []).append(f"弧 {aid} 有转折行 L{tn} 但无转折镜 — 戏没有拐点")
     return out
 
 
@@ -292,8 +330,9 @@ def _law_lines() -> list[str]:
 
 _LAW_BLOCK = "\n".join(_law_lines())
 
-_SYS = f"""你是短视频的动画导演。输入镜清单 (镜号|槽长秒|景别预填|视觉世界|画面句摘要),
-为每镜定: 景别 / 运镜 / 主体运动 / 光影。
+_SYS = f"""你是短视频的动画导演。输入镜清单 (镜号|槽长秒|景别预填|视觉世界|本弧讲什么|
+画面句|口播原文|本镜节拍|转折行|站位|观众先知),
+为每镜定: 景别 / 运镜 / 主体运动 / 光影, 并先想清这镜的任务与表演。
 
 运镜律 (封闭枚举 + 实测档位, 只准从中选): {'/'.join(CAMERA_LAW)}
 {_LAW_BLOCK}
@@ -311,26 +350,60 @@ _SYS = f"""你是短视频的动画导演。输入镜清单 (镜号|槽长秒|�
    **画面句没人的镜 motion 禁添人物** (人影晃过/剪影移动/路人走过 — 1109 s3
    实锤: 人物词上桌+人物锁全撤 = 视频自由发挥冒路人): 只动物体、光影与镜内已有实体。
 7. 光影与相邻镜连续 (同一场光源方向/色温不变), 写一句 (如 窗光侧逆)。
+8. **每镜先定任务 task** (封闭枚举, 只准一个): 改变情绪 / 推进动作 / 施加压力 —
+   这镜对观众干什么, 画面必须真的在做这件事 (1125 用户令: 导演偏弱)。
+9. **事件槽 = 主体主动做的、看得见的动作** (1125 用户看片判词: 什么都不动、只有衣服在动的镜
+   是废镜)。人物镜的 motion 就是 performance — 一个身体动作怎么起、怎么收 (迈步走上前 /
+   转过身 / 抬手指向 / 一把推开门 / 放下手里的东西 / 抬脚跨上 / 回头看身后);
+   人物闭口 (不开口说话、不做口型)。**以下都不算动作, 写了等于没写**:
+   眼神 (望向/看向/目光落在)、站着坐着不动、风吹衣摆头发、随呼吸轻晃、
+   手指收紧/喉结动/下颌绷住这类细微变化、镜头怎么动。画面是纯站姿时更要给一个明确的
+   动作起点 (转身/迈步/抬手/回头)。**禁心理词和结果词** (怒/慌/愣住/转为同情/自卑/明白…)
+   — 一律写成可见动作。画面句没人的镜 performance 留空, motion 写一个**正在发生的
+   物件事件** (灯亮起/门被推开/纸页被风翻过/东西掉下去), 禁「静止」「一切不动」。
+10. 「本镜节拍」列非空的镜 (案例弧): 运镜只给 转折/刺激/反应/落点 镜 (主体状态
+    改变才动), 讲解/铺垫/概念 镜一律 固定; 节拍=转折 的镜要让人看清转折后的
+    第一帧变化。「站位」列是事实, 表演不得与之矛盾; 「观众先知」列是观众应先于
+    人物知道的信息 — 画面让观众先看见, 人物还没反应。
 每镜一条 JSON: {{"shots":[{{"sid":"s1","size":"中景",
   "cam":{{"kind":"固定","dir":"","amp":"","speed":""}},
+  "task":"推进动作","performance":"一句看得见的动作 (空镜留空)",
   "motion":"一句中文","light":"一句中文"}}]}}"""
 
 
+def _norm_task(raw: Any) -> str:
+    """LLM 的 task → 枚举 (含枚举词即收: 「主要是推进动作」→推进动作); 都不含 → ""。"""
+    s = str(raw or "")
+    return next((t for t in TASKS if t in s), "")
+
+
 def _batch_prompt(batch: list[dict[str, Any]], arc_of: dict[str, dict],
-                  guess_of: dict[str, str]) -> str:
+                  guess_of: dict[str, str],
+                  line_of: dict[int, dict] | None = None) -> str:
+    """④ 输入 (1125 D 给全): 画面句全文 (旧版截 80 字) + 本镜口播原文 (旧版不给)
+    + 本镜节拍/转折行/站位 + 观众先知 — 导演回答得了「画面该给这句旁白添什么」。
+
+    非案例弧: 后四列留空 (列位固定, 提示词只有一种行格式)。"""
     rows = []
     for s in batch:
-        a = arc_of.get(str(s.get("arc_id")) or "") or {}
+        a = arc_of.get(str(s.get("arc_id") or "")) or {}
+        beat, turn, geo = drama_cols(s.get("line_refs"), a, line_of)
         rows.append(f'{s["sid"]}|{s.get("est_s")}s|{guess_of.get(s["sid"], "中景")}'
-                    f'|{str(a.get("world") or "")[:20]}|{str(a.get("narrative") or "")[:30]}'
-                    f'|{str(s.get("keyframe_zh") or "")[:80]}')
-    return "镜号|槽长|景别预填|视觉世界|本弧讲什么|画面句摘要\n" + "\n".join(rows)
+                    f'|{str(a.get("world") or "")[:20]}|{str(a.get("narrative") or "")[:60]}'
+                    f'|{str(s.get("keyframe_zh") or "")[:400]}'
+                    f'|{str(s.get("narration") or "")[:200]}'
+                    f'|{beat}|{turn}|{geo}|{str(a.get("audience_first") or "")[:80]}')
+    return ("镜号|槽长|景别预填|视觉世界|本弧讲什么|画面句|口播原文|本镜节拍|转折行|站位"
+            "|观众先知\n" + "\n".join(rows))
 
 
 def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
-              guess_of: dict[str, str], job: dict[str, Any] | None = None
-              ) -> dict[str, dict[str, Any]]:
-    """按批生成四元组; 批内自检 (枚举/槽长/相邻景别) 不达标整批补投一次。"""
+              guess_of: dict[str, str], job: dict[str, Any] | None = None,
+              line_of: dict[int, dict] | None = None) -> dict[str, dict[str, Any]]:
+    """按批生成四元组; 批内自检 (枚举/槽长/相邻景别) 不达标整批补投一次。
+
+    1125 D: 另产 task / performance / beat; 案例弧里运镜只给「主体状态改变」的
+    节拍 (其余确定性降固定)。"""
     from app.services.llm_service import get_llm_service, _parse_json
     arc_of = {a["arc_id"]: a for a in arcs}
     _SIZE_FIX = {"大全景": "大场景", "远景": "大场景", "中近景": "近景",
@@ -344,12 +417,25 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
                 raise SystemExit("已取消")          # 批间生效 (面板 ⛔)
             job["progress"] = {"done": bi, "total": total_b,
                                "current": f"导演参数 {batch[0]['sid']}.."}
-        prompt_b = _batch_prompt(batch, arc_of, guess_of)
+        prompt_b = _batch_prompt(batch, arc_of, guess_of, line_of)
         raw = get_llm_service().chat(_SYS, prompt_b, model="pro", temperature=0.4,
                                      response_format={"type": "json_object"},
                                      tag="v3_direct")
         got = {str(r.get("sid")): r for r in (_parse_json(raw).get("shots") or [])}
-        bad = validate(got, batch)
+
+        def _bad(rows: dict[str, Any]) -> dict[str, list[str]]:
+            # 1125 D: 生成时全批查 — 表演 (performance/motion) 禁心理词。校验器对存量
+            # 只查案例弧 (零扰动); 这里是新产出的出口, 所有弧一样严。
+            b = validate(rows, batch, arcs)
+            for _sid, _r in rows.items():
+                _mh = list(dict.fromkeys(mental_hits(_r.get("performance"))
+                                         + mental_hits(_r.get("motion"))))[:3]
+                if _mh:
+                    b.setdefault(_sid, []).insert(
+                        0, f"表演含心理/结果词 ({'/'.join(_mh)}) — 翻成手/眼/肩/嘴的可见动作")
+            return b
+
+        bad = _bad(got)
         if any(k != "弧级" for k in bad):
             logger.info("[v3:direct] 批 %s 不达标, 补投一次", batch[0]["sid"])
             try:
@@ -360,7 +446,7 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
                     response_format={"type": "json_object"}, tag="v3_direct")
                 got2 = {str(r.get("sid")): r
                         for r in (_parse_json(raw2).get("shots") or [])}
-                if not any(k != "弧级" for k in validate(got2, batch)):
+                if not any(k != "弧级" for k in _bad(got2)):
                     got = got2
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[v3:direct] 批补投失败 (沿用首版): %s", exc)
@@ -370,13 +456,31 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
                 continue
             cam = law_cam(r.get("cam") or {})     # 律归一: 固定清幅速/配方型锁档
             kind = str(cam.get("kind") or "固定")
+            beat = shot_beat(s.get("line_refs"), arc_of.get(str(s.get("arc_id") or "")))
+            if beat and beat not in MOVE_BEATS and kind not in NO_MOVE:
+                # 1125 D: 案例弧里运镜只给「主体状态改变」的节拍 — LLM 不稳定遵守,
+                # 程序确定性降固定 (与 clamp_move_slots 同款: prompt 只是减量)
+                logger.info("[v3:direct] %s 节拍「%s」运镜降固定 (运镜只给 %s 镜)",
+                            s["sid"], beat, "/".join(MOVE_BEATS))
+                cam = {"kind": "固定", "dir": "", "amp": "", "speed": ""}
+                kind = "固定"
+            perf = str(r.get("performance") or "").strip()[:120]
+            task = _norm_task(r.get("task"))
+            if beat and not task:
+                # 补投后仍无: 程序兜底最中性的一个 (④ 页没有 task 编辑面, 不留死闸)
+                task = "推进动作"
             direct[s["sid"]] = {
                 "size": _SIZE_FIX.get(str(r.get("size")), str(r.get("size") or "中景")),
                 "cam": {"kind": kind,
                         "dir": str(cam.get("dir") or ""),
                         "amp": "" if kind in NO_MOVE else str(cam.get("amp") or ""),
                         "speed": "" if kind in NO_MOVE else str(cam.get("speed") or "")},
-                "motion": str(r.get("motion") or "")[:120],
+                "task": task,
+                "performance": perf,
+                "beat": beat,
+                # 1125 D: 人物镜的事件槽 = performance (两者同源才是「闭口表演」;
+                # 各写一句 = 事件层又回到旁白式描述); 空镜照旧用 motion
+                "motion": perf or str(r.get("motion") or "")[:120],
                 "light": str(r.get("light") or "")[:80],
             }
     # 每弧运镜 ≤MAX_MOVE_PER_ARC: 超额确定性降级为固定 (按镜序保留前 N 个)
@@ -426,7 +530,7 @@ def _fix_adjacency(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]
 
 
 def reroll_one(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
-               sid: str) -> dict[str, Any] | None:
+               sid: str, line_of: dict[int, dict] | None = None) -> dict[str, Any] | None:
     """单镜重掷 (④ 版, v2 cartRedo 对应位): 只重生成该镜四元组, 一镜一批 LLM。"""
     from app.services.llm_service import get_llm_service, _parse_json
     from app.services.anim_pipeline.v3_pipeline.shots import suggest_size
@@ -435,7 +539,7 @@ def reroll_one(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
         return None
     arc_of = {a["arc_id"]: a for a in arcs}
     guess = {sid: suggest_size(s.get("keyframe_zh"))}
-    got = _llm_fill([s], arcs, guess)
+    got = _llm_fill([s], arcs, guess, line_of=line_of)
     return got.get(sid)
 
 
@@ -557,9 +661,10 @@ def run(job: dict[str, Any]) -> None:
         raise SystemExit("未切镜 — 先跑 ③ 分镜文字")
     job["progress"] = {"done": 0, "total": 1, "current": "导演参数生成中"}
     guess_of = {s["sid"]: suggest_size(s.get("keyframe_zh")) for s in shots}
-    direct = _llm_fill(shots, v3.get("arcs") or [], guess_of, job)
+    direct = _llm_fill(shots, v3.get("arcs") or [], guess_of, job,
+                       line_of={ln["no"]: ln for ln in (v3.get("lines") or [])})
     clamp_move_slots(direct, shots)   # 1109: 确定性纠正先于校验 (LLM 不稳定遵守)
-    issues = validate(direct, shots)
+    issues = validate(direct, shots, v3.get("arcs") or [])
     # 步数/工位/英文句是执行参数, 随镜固化 (H3 壳直接取, 不再判)
     for s in shots:
         d = direct.get(s["sid"])
@@ -576,6 +681,8 @@ def run(job: dict[str, Any]) -> None:
                      "issues": sum(len(v) for v in issues.values()),
                      "moves": sum(1 for d in direct.values()
                                   if str((d.get("cam") or {}).get("kind"))
-                                  not in NO_MOVE)}
+                                  not in NO_MOVE),
+                     # 1125 D: 案例弧镜数 (带节拍 = 走了「戏」的新路)
+                     "case_shots": sum(1 for d in direct.values() if d.get("beat"))}
     logger.info("[v3:direct] %s ep%d: %d 镜导演参数 (问题 %d) → shots.json v3 ✓",
                 job["book_title"], job["ep"], len(direct), job["result"]["issues"])

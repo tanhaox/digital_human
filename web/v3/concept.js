@@ -112,9 +112,25 @@ const parseVocab = txt => String(txt || '').split(/[、;；\n]/)
     return i > 0 ? { zh: p.slice(0, i).trim(), en: p.slice(i + 1).trim() } : null;
   }).filter(v => v && v.zh && v.en);
 
+/** 1125 叙事弧的「戏」: 选角 (可改, 顿号分隔) + 节拍/转折/站位/观众先知 (只读, ② 产出) */
+const castTxt = c => (c || []).join('、');
+const parseNames = txt => String(txt || '').split(/[、,，;；\s]+/).map(s => s.trim()).filter(Boolean);
+function dramaCell(a) {
+  if (a.type !== 'narr') return '<span class="muted">—</span>';
+  const beats = a.beats || {};
+  const nos = Object.keys(beats).map(Number).sort((x, y) => x - y);
+  if (!nos.length) return '<span class="muted">非案例弧 — ③④ 走原路</span>';
+  const turn = a.turn_no != null
+    ? `<span class="beat b-转折">转折 L${a.turn_no}</span>` : '<span class="beat">无转折</span>';
+  const geo = a.geography ? `<div>站位：${esc(a.geography)}</div>` : '';
+  const first = a.audience_first ? `<div>观众先知：${esc(a.audience_first)}</div>` : '';
+  const seq = nos.map(no => `<span class="beat b-${esc(beats[no])}">L${no} ${esc(beats[no])}</span>`).join('');
+  return `<div class="drama">${turn}${geo}${first}<div class="seq">${seq}</div></div>`;
+}
+
 function renderTable() {
   if (!ARCS.length) {
-    $('tbody').innerHTML = '<tr><td colspan="9" class="muted">尚无弧 — 点下方「🎲 重跑立意」由语态切弧</td></tr>';
+    $('tbody').innerHTML = '<tr><td colspan="11" class="muted">尚无弧 — 点下方「🎲 重跑立意」由语态切弧</td></tr>';
     return;
   }
   $('tbody').innerHTML = ARCS.map(a => {
@@ -130,6 +146,11 @@ function renderTable() {
       ? `<span class="editable" contenteditable="true" data-aid="${a.arc_id}" data-k="vocab"
             title="本弧实体统一词 (zh=en 对, 顿号分隔, ≤10 条): ③画面句/④英译用原词, ⑥ 跨字段闸执法">${esc(vocabTxt(a.vocab))}</span>`
       : '<span class="muted">—</span>';
+    // 1125: 选角可改 (选角核对不符 / 建议建卡后绑进选角 的出口); 非叙事位不可编
+    const cast = isNarr
+      ? `<span class="editable cast" contenteditable="true" data-aid="${a.arc_id}" data-k="cast"
+            title="本弧出场的角色卡名 (顿号分隔, 只认角色卡名单) — 空格留空=空镜; 保存后系统逐名核对口播">${esc(castTxt(a.cast))}</span>`
+      : '<span class="muted">—</span>';
     const i = ARCS.indexOf(a);
     return `<tr>
       <td class="mono">${esc(a.arc_id)}</td>
@@ -139,7 +160,7 @@ function renderTable() {
       <td class="mono">L${a.no_start}–L${a.no_end}
         ${i > 0 ? `<button class="iconbtn" data-act="merge" data-aid="${a.arc_id}"
           title="并入上一弧 (两弧行区间合并成一弧)">⬆合并</button>` : ''}</td>
-      <td>${world}</td><td>${meta}</td><td>${vocab}</td>
+      <td>${world}</td><td>${meta}</td><td>${vocab}</td><td>${cast}</td><td>${dramaCell(a)}</td>
       <td class="mono">${a.line_count}</td><td class="mono">~${a.est_s}s</td></tr>`;
   }).join('');
 }
@@ -177,6 +198,11 @@ $('tbody').addEventListener('click', ev => {
     prev.no_end = cur.no_end;
     prev.line_count = (prev.line_count || 0) + (cur.line_count || 0);
     prev.est_s = +((prev.est_s || 0) + (cur.est_s || 0)).toFixed(1);
+    // 1125: 节拍按行号标, 行号没变 → 两弧的节拍并起来 (后端保存时按行区间再并一次)
+    if (cur.beats && Object.keys(cur.beats).length) {
+      prev.beats = { ...(cur.beats || {}), ...(prev.beats || {}) };     // 保留弧的节拍优先
+    }
+    if (prev.turn_no == null && cur.turn_no != null) prev.turn_no = cur.turn_no;
     const pool = Object.values(LINES_OF_ARC).flat().sort((x, y) => x.no - y.no);
     ARCS.splice(i, 1);                                  // 删掉被并弧
     ARCS.forEach((a, k) => { a.arc_id = 'A' + (k + 1); });
@@ -207,6 +233,9 @@ async function saveConcept() {
     // 批3: 叙事位词表可编 (非叙事位不发 → 后端原值保留)
     ...(isNarrRow(a) ? { vocab: parseVocab(
       document.querySelector(`[data-aid="${a.arc_id}"][data-k="vocab"]`)?.textContent ?? '') } : {}),
+    // 1125: 选角可编 (非叙事位不发 → 后端原值保留)
+    ...(isNarrRow(a) ? { cast: parseNames(
+      document.querySelector(`[data-aid="${a.arc_id}"][data-k="cast"]`)?.textContent ?? '') } : {}),
   }));
   const r = await (await fetch(`${BASE}/concept/save`, { method: 'POST',
     headers: { 'Content-Type': 'application/json' },

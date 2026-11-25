@@ -158,9 +158,10 @@ def test_triage_save_wiring_resets_downstream():
 
 def test_router_stale_gate_wiring():
     src = open("app/routers/anim_v3.py", encoding="utf-8").read()
-    # 18 个变更端点全部带 ep 进闸 (GET 不拒 — 页面要能开才能看见警告)
+    # 19 个变更端点全部带 ep 进闸 (GET 不拒 — 页面要能开才能看见警告)
     # (1112 +1: shots/split_all 全拆 — 同拆行家族同闸)
-    assert src.count("_line_gate(book_title, ep)") == 18
+    # (1125 +1: direct/retranslate 定点补译 — ⑥ 词表闸打回的正路, 改英文译文同闸)
+    assert src.count("_line_gate(book_title, ep)") == 19
 
 
 def test_tts_self_provision_wiring():

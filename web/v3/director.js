@@ -31,6 +31,8 @@ const CAM_DEFS = {
 };
 const CAMS = ['待定', '固定', '推', '拉', '变焦推', '变焦拉', '摇', '移', '升降', '跟', '弧'];
 const AMPS = ['小', '中', '大'];
+// 1125 D: 每镜任务封闭枚举 (与服务端 direct.TASKS 同表)
+const TASKS = ['改变情绪', '推进动作', '施加压力'];
 const SPEEDS = ['慢', '中', '快'];
 const AMP_LAB = { 小: '小', 中: '中(省略)', 大: '大' };
 const SPD_LAB = { 慢: '慢', 中: '中(省略)', 快: '快' };
@@ -85,6 +87,9 @@ async function boot() {
              speed: (saved.cam && saved.cam.speed) || '慢' },
       motion: saved.motion || '', light: saved.light || '',
       motion_en: saved.motion_en || '',
+      // 1125 D: 任务 (封闭枚举) + 闭口表演 + 本镜节拍 (案例弧才有)
+      task: saved.task || '', performance: saved.performance || '',
+      beat: s.beat || saved.beat || '',
       filled: !!s.direct,
     };
   }
@@ -138,7 +143,8 @@ async function saveDirect() {
       cam: { kind: st.cam.kind === '待定' ? '固定' : st.cam.kind,
              dir: st.cam.dir || '', amp: NO_MOVE.includes(st.cam.kind) ? '' : st.cam.amp,
              speed: NO_MOVE.includes(st.cam.kind) ? '' : st.cam.speed },
-      motion: st.motion, light: st.light };
+      motion: st.motion, light: st.light,
+      task: st.task, performance: st.performance };
   }
   try {
     const r = await (await fetch(`${BASE}/direct/save`, { method: 'POST',
@@ -288,6 +294,7 @@ function rowHTML(s) {
     <div class="r1">
       <span class="sid">${esc(s.sid)}</span>
       <span class="dur">~${s.est_s}s</span>
+      ${st.beat ? `<span class="beat b-${esc(st.beat)}" title="本镜节拍 (案例弧): 运镜只给 转折/刺激/反应/落点 镜">${esc(st.beat)}</span>` : ''}
       ${st.filled ? '' : '<span class="warn-dot" title="尚未生成导演参数"></span>'}
       <select class="sel-size" data-k="size" title="景别">${opts(SIZES, st.size)}</select>
       <select class="sel-cam" data-k="cam.kind" title="运镜型 (八步封顶)">${opts(CAMS, st.cam.kind)}</select>
@@ -296,11 +303,16 @@ function rowHTML(s) {
       <select class="sel-speed" data-k="cam.speed" title="运镜速度 (H3: slow/fast speed, 常速没有词)"${fixed ? ' disabled' : ''}>${opts(SPEEDS, st.cam.speed, SPD_LAB)}</select>
       <span class="flex1"></span>
       <button class="iconbtn" data-act="reroll" data-sid="${esc(s.sid)}" title="重掷此镜四元组 (一镜一批 LLM)">↻</button>
+      <button class="iconbtn" data-act="retr" data-sid="${esc(s.sid)}" title="只补译本镜英文 (⑥ 词表闸打回时用: 画面句与导演参数不动)">译</button>
       <button class="kf-btn" data-act="kf" title="展开画面句">画面句 ▸</button>
     </div>
     <div class="r2">
       <label>主体运动</label><input type="text" data-k="motion" value="${esc(st.motion)}" placeholder="只动画面句已有的实体">
       <label>光影</label><input type="text" data-k="light" value="${esc(st.light)}" placeholder="光源方向/色温, 与相邻镜连续">
+    </div>
+    <div class="r2" title="1125: 任务=这镜对观众干什么 (封闭枚举); 表演=一句闭口的可见动作 (手/眼/肩/嘴), 人物镜的事件槽以它为准">
+      <label>任务</label><select data-k="task" title="这镜的任务 (只准一个)">${opts(TASKS, st.task)}</select>
+      <label>表演</label><input type="text" data-k="performance" value="${esc(st.performance)}" placeholder="闭口的可见表演 (空镜留空)">
     </div>
     <div class="cam-en" title="实际发给 H3 的运镜句 (服务端单源装配)">…</div>
     <div class="kf">${esc(s.keyframe_zh || '')}</div>
@@ -326,7 +338,7 @@ function bindRows() {
       });
       el.addEventListener('input', () => {
         const k = el.dataset.k;
-        if (k === 'motion' || k === 'light') {
+        if (k === 'motion' || k === 'light' || k === 'performance') {
           STATE[sid][k] = el.value; DIRTY.add(sid); refreshDirty();
         }
       });
@@ -343,6 +355,19 @@ function bindRows() {
         else toast('重掷失败: ' + (r.detail || ''));
       } catch (e) { toast('重掷失败: ' + e.message); }
       finally { rb.disabled = false; rb.textContent = '↻'; }
+    };
+    const tr = row.querySelector('[data-act="retr"]');
+    tr.onclick = async () => {
+      const sid = tr.dataset.sid;
+      tr.disabled = true; tr.textContent = '⏳';
+      try {
+        const r = await (await fetch(`${BASE}/direct/retranslate`, { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sids: [sid] }) })).json();
+        if (r.translated) { toast(`✓ ${sid} 英文已补译`); await boot(); }
+        else toast('补译失败: ' + (r.detail || '模型未返回译文'));
+      } catch (e) { toast('补译失败: ' + e.message); }
+      finally { tr.disabled = false; tr.textContent = '译'; }
     };
     const btn = row.querySelector('[data-act="kf"]');
     const kf = row.querySelector('.kf');

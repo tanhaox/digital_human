@@ -1,0 +1,265 @@
+# -*- coding: utf-8 -*-
+"""1125 v3 导演改造 B/C/D 共用尺 + ② 立意的「戏」(节拍/转折/站位/选角核对).
+
+审计实锤 (高效能 ep3 A3 地铁弧): 立意层只有一句「本弧讲什么」+ 隐喻 → 没人决定
+转折在哪一句、谁看得见谁; 口播「几个孩子吵闹」被绑了「柯维儿子」(棒球衣卡),
+故事里的父亲没有卡全程不出现。"""
+import sys
+
+sys.path.insert(0, ".")
+
+from app.config import load_config, set_config
+
+set_config(load_config())
+
+from app.services.anim_pipeline.v3_pipeline import arcs as v3arcs
+from app.services.anim_pipeline.v3_pipeline import beats as B
+
+
+# 高效能 ep3 A3 地铁弧真口播 (行号重排为 1..6, 空行夹在中间)
+def _lines():
+    txt = {1: "先看第一步，识别刺激源。",
+           3: "书里讲了个事，柯维在纽约地铁，几个孩子吵闹，他怒气冲天。",
+           5: "后来他才知道，孩子们的母亲刚去世，他瞬间从愤怒转为同情。",
+           7: "这就是刺激源——你以为是孩子吵，其实是你不知道的背景。",
+           9: "书里提出，刺激与回应之间存在一段距离。",
+           11: "成长和幸福的关键，就在于我们如何利用这段距离。"}
+    return [{"no": n, "mode": "comm" if n in txt else "unknown", "text": txt.get(n, "")}
+            for n in range(1, 12)]
+
+
+_CASE = {"arc_id": "A1", "type": "narr", "no_start": 1, "no_end": 11,
+         "cast": ["史蒂芬·柯维", "柯维儿子"],
+         "beats": {"1": "讲解", "3": "刺激", "5": "转折", "7": "落点",
+                   "9": "概念", "11": "概念"},
+         "turn_no": 5, "geography": "柯维坐画左靠窗；孩子们在过道里；父亲坐柯维身旁",
+         "audience_first": "先看见父亲的状态, 再听到母亲刚去世"}
+
+
+# ── 共用尺 (beats.py) ────────────────────────────────────────────
+
+def test_norm_beats_only_valid_lines_and_enum():
+    out = B.norm_beats({1: "讲解", 3: "刺激源来了", 5: "转折点", 7: "落点",
+                        9: "概念", 11: "概念", 2: "转折", 99: "转折"},
+                       {1, 3, 5, 7, 9, 11})
+    assert out == {1: "讲解", 3: "刺激", 5: "转折", 7: "落点", 9: "概念", 11: "概念"}
+    assert B.norm_beats(None, {1}) == {} and B.norm_beats([1, 2], {1}) == {}
+    # 节拍值不在枚举 → 该行丢 (宁缺勿滥), 其余保留
+    assert B.norm_beats({1: "高潮", 3: "反应"}, {1, 3}) == {3: "反应"}
+
+
+def test_norm_beats_single_turn_keeps_earliest():
+    out = B.norm_beats({3: "转折", 5: "转折"}, {3, 5})
+    assert out == {3: "转折", 5: "反应"}
+
+
+def test_norm_turn_promotes_trusted_line():
+    bt = {1: "铺垫", 3: "反应"}
+    assert B.norm_turn(3, bt) == 3 and bt[3] == "转折"      # 信 turn_no, 升为转折
+    bt2 = {1: "转折", 3: "反应"}
+    assert B.norm_turn(3, bt2) is None                      # 已有转折, 不认第二个
+    assert B.norm_turn(None, {}) is None and B.norm_turn("x", {}) is None
+    assert B.norm_turn(99, {1: "转折"}) is None             # 不在本弧有效行
+
+
+def test_shot_beat_takes_most_dramatic():
+    assert B.shot_beat([1, 3], _CASE) == "刺激"             # s6 型: 讲解+刺激 → 刺激镜
+    assert B.shot_beat([5], _CASE) == "转折"
+    assert B.shot_beat([9, 11], _CASE) == "概念"
+    assert B.shot_beat([1], {"beats": {}}) == ""            # 非案例弧
+    assert B.is_case_arc(_CASE) and not B.is_case_arc({"beats": {}})
+    assert not B.is_case_arc(None) and not B.is_case_arc({})
+
+
+def test_mental_hits_real_ep3_wording():
+    """心理词/结果词出口闸: 命中 = 没翻成可见动作; 可见动作不误伤。"""
+    assert B.mental_hits("柯维怒气冲天，瞬间从愤怒转为同情") == ["怒气", "愤怒", "同情"]
+    assert B.mental_hits("他愣住了，显得很自卑") == ["愣住", "自卑"]
+    assert B.mental_hits("她惊讶地意识到自己错了") == ["惊讶", "意识到"]
+    # 可见表演 (规则要的写法) 零命中
+    for ok in ("搭在膝上的手收紧，下颌绷住", "眉头微蹙，嘴角上扬", "目光从窗外收回，肩膀落下",
+               "怒视着前方，眼眶湿润", "深吸一口气，手指松开"):
+        assert B.mental_hits(ok) == [], ok
+    assert B.mental_hits("") == []
+
+
+def test_remap_beats_on_split():
+    """③ 拆行后行号漂移: 前方拆行整体平移; 拆转折行 → 前半降铺垫, 转折落后半。"""
+    a = dict(_CASE, beats=dict(_CASE["beats"]), turn_no=5)
+    B.remap_beats_on_split(a, {3: ("x", "y")})              # 转折行之前拆一行
+    assert a["beats"] == {"1": "讲解", "3": "刺激", "4": "刺激", "6": "转折",
+                          "8": "落点", "10": "概念", "12": "概念"}
+    assert a["turn_no"] == 6
+    b = dict(_CASE, beats=dict(_CASE["beats"]), turn_no=5)
+    B.remap_beats_on_split(b, {5: ("后来他才知道，", "孩子们的母亲刚去世。")})
+    assert b["beats"]["5"] == "铺垫" and b["beats"]["6"] == "转折" and b["turn_no"] == 6
+    c = dict(_CASE, beats=dict(_CASE["beats"]), turn_no=5)
+    B.remap_beats_on_split(c, {9: ("x", "y")})              # 转折行之后拆: 转折不动
+    assert c["turn_no"] == 5 and c["beats"]["5"] == "转折"
+    assert c["beats"]["9"] == "概念" and c["beats"]["10"] == "概念"   # 拆出的两半同承
+    assert c["beats"]["12"] == "概念"                         # 其后的行后移一位 (11→12)
+    d = {"beats": {}, "turn_no": None}
+    B.remap_beats_on_split(d, {3: ("x", "y")})              # 非案例弧零扰动
+    assert d == {"beats": {}, "turn_no": None}
+
+
+def test_drama_cols_same_three_columns():
+    line_of = {ln["no"]: ln for ln in _lines()}
+    beat, turn, geo = B.drama_cols([3], _CASE, line_of)
+    assert beat == "刺激" and turn.startswith("L5 后来他才知道，孩子们的母亲刚去世") \
+        and turn.endswith("转为同情。")
+    assert geo.startswith("柯维坐画左靠窗")
+    assert B.drama_cols([3], {"beats": {}}, line_of) == ("", "", "")
+    # 无转折的案例弧: 转折列留空, 节拍/站位照给
+    n = dict(_CASE, turn_no=None, beats={k: ("反应" if v == "转折" else v)
+                                         for k, v in _CASE["beats"].items()})
+    assert B.drama_cols([5], n, line_of)[0] == "反应" and B.drama_cols([5], n, line_of)[1] == ""
+
+
+# ── ② 选角核对 (确定性) ──────────────────────────────────────────
+
+def test_name_mentioned_forms():
+    t = "书里讲了个事，柯维在纽约地铁，一位教授走过来"
+    assert v3arcs.name_mentioned("史蒂芬·柯维", t)            # 名/姓段命中
+    assert v3arcs.name_mentioned("柯维", t)                  # 全名命中
+    assert v3arcs.name_mentioned("大学教授", t)              # 角色卡名尾「教授」
+    assert not v3arcs.name_mentioned("柯维儿子", t)
+    assert not v3arcs.name_mentioned("桑德拉", t)
+    assert not v3arcs.name_mentioned("", t) and not v3arcs.name_mentioned("柯维", "")
+
+
+def test_cast_mismatch_ep3_real_case():
+    text_of = {ln["no"]: ln["text"] for ln in _lines()}
+    assert v3arcs.cast_mismatch(_CASE, text_of) == ["柯维儿子"]   # 口播「几个孩子」≠ 棒球衣儿子卡
+    # 替身卡 (口播的「你」) 与 老谭 豁免; 钩子/行动召/品牌位不核
+    assert v3arcs.cast_mismatch(dict(_CASE, cast=["观众替身·男"]), text_of) == []
+    assert v3arcs.cast_mismatch(dict(_CASE, type="persona", cast=["老谭"]), text_of) == []
+    assert v3arcs.cast_mismatch(dict(_CASE, type="cta", cast=["柯维儿子"]), text_of) == []
+
+
+def _skeleton():
+    return v3arcs.build_skeleton(v3arcs.merge_narr_modules(v3arcs.modules_of(_lines())))
+
+
+def _svc(responses, calls):
+    """假 LLM: responses 依次出; calls 记 (tag, body)。"""
+    class _LLM:
+        def chat(self, sys_p, body, **kw):
+            calls.append((kw.get("tag"), sys_p, body))
+            return responses[min(len(calls) - 1, len(responses) - 1)]
+
+    class _Svc:
+        @staticmethod
+        def get_llm_service():
+            return _LLM()
+
+        @staticmethod
+        def _parse_json(raw):
+            import json
+            return json.loads(raw)
+    return _Svc
+
+
+_CARDS = {"史蒂芬·柯维": "银灰短发", "柯维儿子": "条纹衫", "观众替身·男": "灰西装"}
+_R1 = ('{"arcs":[{"arc_id":"A1","narrative":"柯维地铁见闻","world":"行驶中的地铁车厢",'
+       '"metaphor":"刺激源=看不见的背景","cast":["史蒂芬·柯维","柯维儿子"],'
+       '"beats":{"1":"讲解","3":"刺激","5":"转折","7":"落点","9":"概念","11":"概念","99":"概念"},'
+       '"turn_no":5,"geography":"柯维坐画左靠窗；孩子们在过道里",'
+       '"audience_first":"先看见父亲的状态","cast_wanted":["地铁上的父亲","柯维"]}],"hints":[]}')
+_R2 = ('{"arcs":[{"arc_id":"A1","cast":["史蒂芬·柯维"],'
+       '"cast_wanted":["地铁上的父亲","孩子们"]}]}')
+
+
+def test_llm_fill_case_arc_fields_and_cast_refill(monkeypatch):
+    """案例弧四样落盘 + 选角不符补投一次修好 (EP3 A3 实锤形)。"""
+    monkeypatch.setattr(v3arcs, "_card_catalog", lambda bt: dict(_CARDS))
+    calls: list = []
+    monkeypatch.setitem(sys.modules, "app.services.llm_service", _svc([_R1, _R2], calls))
+    sk = _skeleton()
+    assert sk[0]["type"] == "narr" and sk[0]["beats"] == {}     # 骨架默认空
+    out, hints = v3arcs._llm_fill(sk, _lines(), "测试书", 3)
+    a = out["A1"]
+    assert a["beats"] == {"1": "讲解", "3": "刺激", "5": "转折", "7": "落点",
+                          "9": "概念", "11": "概念"}             # 弧外行号 99 剔除
+    assert a["turn_no"] == 5
+    assert a["geography"] == "柯维坐画左靠窗；孩子们在过道里"
+    assert a["audience_first"] == "先看见父亲的状态"
+    assert a["cast"] == ["史蒂芬·柯维"]                           # 补投后改对
+    assert a["cast_wanted"] == ["地铁上的父亲", "孩子们"]
+    # 补投: 同一提示词 + 反馈块点名未选对的卡
+    assert len(calls) == 2 and calls[1][0] == "v3_arcs"
+    assert "选角与口播不符" in calls[1][2] and "柯维儿子 (本弧口播未点名)" in calls[1][2]
+    assert not any("选角与口播不符" in h for h in hints)         # 修好就不留红字
+    assert any("建议建卡: 地铁上的父亲、孩子们" in h for h in hints)
+    # 首投正文: 叙事弧附全弧逐行口播 (旧版只喂摘录前 140 字 = 标不了节拍)
+    body = calls[0][2]
+    assert "    L3|书里讲了个事，柯维在纽约地铁" in body
+    assert "    L11|成长和幸福的关键" in body and "    L2|" not in body   # 空行不喂
+
+
+def test_llm_fill_cast_still_mismatched_keeps_for_human(monkeypatch):
+    """补投仍不符: 不替人删卡, 留 hint 给人闸 (人闸语义)。"""
+    monkeypatch.setattr(v3arcs, "_card_catalog", lambda bt: dict(_CARDS))
+    calls: list = []
+    monkeypatch.setitem(sys.modules, "app.services.llm_service", _svc([_R1], calls))
+    out, hints = v3arcs._llm_fill(_skeleton(), _lines(), "测试书", 3)
+    assert out["A1"]["cast"] == ["史蒂芬·柯维", "柯维儿子"]
+    assert len(calls) == 2
+    assert any("A1 选角与口播不符: 柯维儿子 (本弧口播未点名)" in h for h in hints)
+
+
+def test_llm_fill_refill_failure_keeps_first_version(monkeypatch):
+    monkeypatch.setattr(v3arcs, "_card_catalog", lambda bt: dict(_CARDS))
+
+    class _LLM:
+        n = 0
+
+        def chat(self, sys_p, body, **kw):
+            _LLM.n += 1
+            if _LLM.n > 1:
+                raise RuntimeError("llm down")
+            return _R1
+
+    class _Svc:
+        @staticmethod
+        def get_llm_service():
+            return _LLM()
+
+        @staticmethod
+        def _parse_json(raw):
+            import json
+            return json.loads(raw)
+    monkeypatch.setitem(sys.modules, "app.services.llm_service", _Svc())
+    out, hints = v3arcs._llm_fill(_skeleton(), _lines(), "测试书", 3)
+    assert out["A1"]["cast"] == ["史蒂芬·柯维", "柯维儿子"]      # 首版保持, 不炸
+    assert any("选角与口播不符" in h for h in hints)
+
+
+def test_llm_fill_non_case_arc_and_no_cast_no_refill(monkeypatch):
+    """非案例弧 (beats 空) 四样为空; cast 全被点名 → 零补投; 非叙事弧不收节拍。"""
+    monkeypatch.setattr(v3arcs, "_card_catalog", lambda bt: dict(_CARDS))
+    calls: list = []
+    r = ('{"arcs":[{"arc_id":"A1","narrative":"n","world":"w","metaphor":"m",'
+         '"cast":["史蒂芬·柯维"],"beats":{},"turn_no":null,"cast_wanted":[]}],"hints":[]}')
+    monkeypatch.setitem(sys.modules, "app.services.llm_service", _svc([r], calls))
+    out, hints = v3arcs._llm_fill(_skeleton(), _lines(), "测试书", 3)
+    a = out["A1"]
+    assert a["beats"] == {} and a["turn_no"] is None
+    assert a["geography"] == "" and a["audience_first"] == "" and a["cast_wanted"] == []
+    assert len(calls) == 1 and not any("不符" in h or "建卡" in h for h in hints)
+
+
+def test_cast_wanted_drops_names_covered_by_cards():
+    assert v3arcs._norm_cast_wanted(
+        ["地铁上的父亲", "柯维", "史蒂芬·柯维", "孩子们", "", "x", "工人", "路人", "路人乙"],
+        _CARDS) == ["地铁上的父亲", "孩子们", "工人", "路人"]   # ≤4, 去空/单字/已有卡
+    assert v3arcs._norm_cast_wanted("父亲", _CARDS) == []     # 非 list 容错
+    assert v3arcs._norm_cast_wanted(None, _CARDS) == []
+
+
+def test_prompts_carry_case_arc_and_cast_rules():
+    """提示词层 (减量): ② 有案例弧判读 + 选角点名律。"""
+    assert "案例弧" in v3arcs._SYS and "turn_no" in v3arcs._SYS
+    assert "选角必须被本弧口播点名" in v3arcs._SYS
+    for b in B.BEATS:
+        assert b in v3arcs._SYS
