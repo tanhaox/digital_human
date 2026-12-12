@@ -38,6 +38,7 @@ _REDO_SYS = """你是动画分镜导演。给定若干镜 (镜号|当前画面�
     **必须是主体主动做的、看得见的动作** (迈步/转身/抬手/推开门/放下/爬/指 — 1125 用户看片
     判词: 什么都不动、只有衣服在动 = 废镜): 眼神、站着坐着不动、风吹衣摆、手指收紧、
     镜头怎么动, 都不算动作; 空镜写一个正在发生的物件事件, 禁「静止」。
+    画面句里有人的镜, motion 必须以这个人为主语 (卡名或「他/她」) — 背景物件的事件不能替人交差。
 11. 空镜禁人物残留与搁笔 (1109 同 ③ 规则16, s3 实锤): 主体不是人物的画面句禁
     人影/剪影/身影/背影/路人 等人物残留词 (人气用空椅/未收的杯子/亮屏暗示);
     空镜静物禁搁笔 (笔在画=书写邀请, 视频会造人执笔)。
@@ -47,6 +48,11 @@ _REDO_SYS = """你是动画分镜导演。给定若干镜 (镜号|当前画面�
     (禁「半个身位」— 与角色锚打架会画成两个; 手部特写按规则 9 只画局部)。
     背影镜 (背影/背对) 用中景或全景, 不标近景/特写/中近景 (近景+背对+外观锚要脸 = 画成
     「背影全身 + 无头半身」两个, ep4 s11 实锤); 要近景就写三分之四侧脸露脸。
+    **画面里出现的人只能是「本弧角色」列里的卡, 用卡名原词指代** (口播说「闺蜜」, 本弧角色
+    有观众替身·女, 就写 观众替身·女) — 卡名以外的人 (闺蜜/路人/模糊人影/一名上班族) 没有
+    外观锚, 会被画成主角的复制品或乱画; 其余人改成物件或环境暗示。**禁写人物的倒影/镜像/
+    玻璃上映出的脸** (会被画成第二个人)。大场景/全景里人物只写一次、只占一小块, 不再补写
+    他的近处细节 (鞋/手)。写书页/表格/计划表/屏幕时明写「空白、只有格线、没有任何文字」。
     相邻两镜的动作与机位角度至少换一样, 只换景别不算换。
 13. 角色卡名制 (同 ③ 规则 10/13, ep4 s27 实锤: 重写了选角却写成「男观众替身, 深灰连帽衫」
     = 卡名不入句 + 货不对版): 画面句里的角色必须用「本弧角色」列里的卡名原词指代
@@ -189,7 +195,8 @@ def run(job: dict[str, Any], sids: list[str], to_image: bool = True,
                                                               merge_case_issues,
                                                               text_layer_issues)
     from app.services.anim_pipeline.v3_pipeline.beats import (adjacent_dup_issue, dead_shot_issue,
-                                                               is_case_arc, mental_hits)
+                                                               is_case_arc, mental_hits,
+                                                               person_subjects)
 
     doc = shots_mod.load_doc(job["book_title"], job["ep"])
     v3 = doc.setdefault("v3", {})
@@ -246,8 +253,12 @@ def run(job: dict[str, Any], sids: list[str], to_image: bool = True,
         _d = direct.get(_sid) or {}
         if _sid not in new_zh or not _d.get("motion"):
             continue
-        if dead_shot_issue(_d["motion"]):
-            dead_hit[_sid] = dead_shot_issue(_d["motion"])
+        _s = by_sid[_sid]
+        _dm_hit = dead_shot_issue(_d["motion"], person_subjects(
+            _s.get("keyframe_zh"),
+            (arc_of.get(str(_s.get("arc_id") or "")) or {}).get("cast") or []))
+        if _dm_hit:
+            dead_hit[_sid] = _dm_hit
         if _i > 0:
             _p = _order[_i - 1]
             if (str(by_sid[_p].get("arc_id") or "") == str(by_sid[_sid].get("arc_id") or "")

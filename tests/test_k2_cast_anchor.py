@@ -76,9 +76,12 @@ def test_scene_eff_en_look_prefix(monkeypatch):
     out = k2._scene_eff(shot, _BOOK)
     assert out.startswith("Lao Tan (")           # look 前置
     # 1108 批A-2: 面部锚必须领括号内第一位 (胡茬残留实锤: 埋尾部权重不足)
-    assert out.startswith("Lao Tan (clean-shaven face, no beard, "
-                          "no mustache, no stubble; no glasses;")
+    # 1126 根修: 面部锚纯正向 — "no beard, no mustache, no stubble" 是否定枚举进正向
+    # = 点名投放 (高效能 ep3 弗兰克尔 6/6 长须实锤); 胡子词只走 _cast_negative 负通道
+    assert out.startswith("Lao Tan (smooth clean-shaven face; no glasses;")
     assert "clean-shaven" in out                 # 无胡须锚进 EN
+    for _w in ("beard", "mustache", "stubble"):  # 正向不点名胡子
+        assert _w not in out.split(";", 1)[0]
     assert "no glasses" in out                   # 无眼镜锚进 EN
     assert "wide shot: a rocky ridge" in out     # 原句不丢
     # 戴镜角色: 面部锚=clean-shaven + wearing glasses (不含 no glasses 误伤)
@@ -87,8 +90,8 @@ def test_scene_eff_en_look_prefix(monkeypatch):
         "keyframe_en": "a man hands over a folder",
     }
     out2 = k2._scene_eff(shot2, _BOOK)
-    assert out2.startswith("David Meister (clean-shaven face, no beard, "
-                           "no mustache, no stubble; wearing glasses;") \
+    assert out2.startswith("David Meister (smooth clean-shaven face; "
+                           "wearing glasses;") \
         or out2.startswith("大卫·梅斯特 (")  # fail-open 退中文时 name 保留
     # 无卡名镜: 不前置 (字节不扰动)
     out2 = k2._scene_eff({"keyframe_zh": "纯山路空镜", "keyframe_en": "an empty trail"},

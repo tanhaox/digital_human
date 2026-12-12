@@ -901,8 +901,12 @@ def _scene_eff(shot: dict[str, Any], book_title: str) -> str:
                 # in look` 把不戴镜角色翻成 wearing glasses (锚内自相矛盾实锤)。
                 _face = []
                 if "无胡须" in lk:
-                    _face.append("clean-shaven face, no beard, "
-                                 "no mustache, no stubble")
+                    # 1126 根修 (高效能 ep3 弗兰克尔胡子 6/6 实锤, ComfyUI /history 原字节
+                    # 两镜对比: 长须镜与干净镜外观头一字不差): 旧句 "no beard, no mustache,
+                    # no stubble" 是否定枚举写进**正向**最高权重位 = 点名投放 (1012 铁律 /
+                    # 1024 词不上桌才是根治, h3._POLICY_SEG_RE 同因)。胡子词由 _cast_negative
+                    # 真负通道兜着, 正向只留纯正向面部锚。
+                    _face.append("smooth clean-shaven face")
                 if _re.search(r"无眼镜|不戴眼镜", lk):
                     _face.append("no glasses")
                 elif "眼镜" in lk:

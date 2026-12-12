@@ -210,8 +210,11 @@ DEAD_SHOT_MSG = ("废镜风险: 事件槽里没有主体主动做的动作 (眼�
                  "空镜写一个正在发生的物件事件 (灯亮起/门被推开/纸页翻过)")
 
 
-def dead_shot_issue(motion: Any) -> str | None:
-    """事件槽废镜判定 (④ motion / ♻️ redo motion 共用)。有动作 → None; 否则给问题文案。"""
+def dead_shot_issue(motion: Any, person_names: Any = ()) -> str | None:
+    """事件槽废镜判定 (④ motion / ♻️ redo motion 共用)。有动作 → None; 否则给问题文案。
+
+    person_names (1125 补漏): 画面里有的人 (person_subjects)。传了就要求动作出自这个人 —
+    物件事件 (列车进站/灯亮起) 只给没有人物的空镜; 不传 = 只查「有没有动作」(旧口径)。"""
     m = _DEAD_NOUN_RE.sub("◇", str(motion or ""))
     if _STILL_RE.search(m):
         return DEAD_SHOT_MSG
@@ -226,13 +229,53 @@ def dead_shot_issue(motion: Any) -> str | None:
                 continue                       # 眼睑/目光抬起 = 眼神
             if w == "打开" and _BODY_OPEN_RE.search(cl):
                 continue                       # 双肩打开 = 坐直, 不是打开门
+            if person_names and not _person_named(m, person_names):
+                return PERSON_SUBJECT_MSG      # 有动作, 但不是画面里那个人做的
             return None                        # 有一个看得见的动作就够
     return DEAD_SHOT_MSG
+
+
+# 1125 补漏 (ep4 s9 重出后抽看实锤): 人物在画的镜, ④ 重掷写「列车车头灯亮起…缓缓减速停稳」
+# 过了废镜闸 — 画面主角替身照样站着不动。闸此前分不清「人物在画」与「空镜」, 物件事件
+# 谁都能用。补: 画面句里有卡名 → 事件槽必须出现这个人 (卡名或其名段 / 人称 / 替身)。
+PERSON_SUBJECT_MSG = ("人物在画的镜: 事件槽必须以画面里的人为主语 (卡名或「他/她」做动作) — "
+                      "背景物件的事件 (列车进站/灯亮起) 只给没有人物的空镜 (用户判词: "
+                      "人什么都不动 = 废镜; ep4 s9 列车进站、替身站着不动实锤)")
+_PERSON_PRON_RE = re.compile(r"他|她|自己|替身")
+# 中文事件槽常省主语 (「转过身正对前方, 双手撑住身后桌沿」) — 身体部位 / 姿态词做主语也是
+# 「这个人」; 眼神类词 (目光/眼神/镜片) 故意不收, 它们本身不算动作 (见 _ACTION_RE 口径)。
+_PERSON_BODY_RE = re.compile(
+    r"身体|上身|下身|背脊|脊背|肩背|肩线|双肩|肩膀|侧身|转身|起身|俯身|弯腰|屈身|挺直|"
+    r"双臂|单臂|手臂|前臂|手肘|双手|单手|一只手|两手|右手|左手|五指|手指|指尖|掌心|手掌|"
+    r"手腕|双膝|单膝|膝盖|双腿|双脚|脚步|抬脚|迈步|侧脸|转脸|转头|回头|低头|抬头|下颌|嘴角")
+
+
+def person_subjects(keyframe_zh: Any, cast: Any = ()) -> list[str]:
+    """画面里出场的卡名 (「人物在画」的判据): 弧选角里, 卡名原词出现在画面句的那些。"""
+    kf = str(keyframe_zh or "")
+    return [str(n) for n in (cast or []) if n and str(n) in kf]
+
+
+def _person_named(m: str, names: Any) -> bool:
+    if _PERSON_PRON_RE.search(m) or _PERSON_BODY_RE.search(m):
+        return True
+    for n in names:
+        n = str(n)
+        segs = [p for p in n.split("·") if len(p) >= 2]
+        if "·" not in n and len(n) >= 4:
+            segs.append(n[-2:])               # 石油公司总裁 → 总裁
+        if any(seg in m for seg in segs):
+            return True
+    return False
 
 
 # ── 相邻镜雷同闸 (1125 实锤 ep4: s40/s41 两镜「双手扶梯仰头望向墙顶」只换景别;
 # s9/s10「静立于黄线之后」) — 事件槽的公共片段含眼神/站姿类动词且 ≥6 字 = 同一个动作演两遍。
 _DUP_VERB_RE = re.compile(r"望|看|目光|眼神|立|坐|站|停|靠|扶")
+_DUP_MOVE_RE = re.compile(
+    r"迈出|迈步|跨出|跨过|跨上|踏上|踩上|踩住|踩在|伸向|伸入|抬起|推开|拉住|转身|转过身|"
+    r"回头|放下|举起|举至|爬上|爬向|挥下|砍断|按住|指向|弯腰|俯身|点头|摇头|撑住|撑在|"
+    r"抓住|抓起|握住|递给|递向|接住|翻过|翻开|合上|戴上|摘下|脱下|扣上|打开")
 _DUP_STRIP_RE = re.compile(r"[，,。；;、\s]")
 
 
@@ -256,7 +299,11 @@ def adjacent_dup_issue(prev_motion: Any, motion: Any, names: Any = ()) -> str | 
     if not a or not b:
         return None
     common = _longest_common(a, b)
-    if len(common) >= 6 and _DUP_VERB_RE.search(common):
+    # 1125 补漏 (ep4 s9/s10 重掷后实锤: 「抬脚向前迈出半步又停住」vs「抬脚向前迈出半步,
+    # 鞋尖压近黄线」— 眼神/站姿词表一个不沾, 同一个动作演两遍却放行): 公共片段里带
+    # 位移/关节动词同样算雷同。动词表只收「整个动作」的写法 (迈出/推开/转过身…),
+    # 「握刀的手」这类名词短语不收, 防「总裁握刀的手垂在身侧 / 举至肩高」误伤。
+    if len(common) >= 6 and (_DUP_VERB_RE.search(common) or _DUP_MOVE_RE.search(common)):
         return (f"与上一镜动作雷同「{common}」— 相邻镜必须换动作或换角度, "
                 "只换景别 = 同一个动作演两遍")
     return None
@@ -277,3 +324,59 @@ def back_close_issue(keyframe_zh: Any) -> str | None:
     if _BACK_RE.search(zh) and _CLOSE_FRAMING_RE.match(zh):
         return BACK_CLOSE_MSG
     return None
+
+
+# ── 人物指代闸 (1125 ep5 首批审图实锤): 画面句里的人不是卡名原词 → 没有外观锚。
+# 「闺蜜站在她右侧」(该弧选角=桑德拉+观众替身·女) → 生图照桑德拉复制, s21 一张四个桑德拉;
+# 「模糊人影在隔间内晃动」(s19, 同弧绑的 观众替身·女 没用上) → 一圈人影。
+# 判据要准 (首版「卡名以外的人一概拦」把 ep3 地铁案例「吵闹的孩子」也拦了 — 匿名刺激源
+# 没卡可绑, 案例弧规则 C1 还要求它入画): **本弧有绑了却没用上的卡** + **画面句里出现
+# 卡名以外的人物指代** 才拦 — 这种时候那个人就该是这张卡。
+_UNCARDED_PERSON_RE = re.compile(
+    r"人影|人群|路人|行人|围观|旁观|闺蜜|好友|朋友|同事|邻居|顾客|乘客|职员|员工|店员|"
+    r"上班族|白领|职场人|老板|经理|撰稿员|上司|下属|孩子|男孩|女孩|老人|老者|青年|少年|"
+    r"男子|女子|男士|女士|先生|太太|大叔|大妈|有人|别人|旁人|观众(?!替身)|人物|剪影|人形|"
+    r"[一两三四几多名个位](?:穿|戴|位|名|个)?[^，。；、]{0,10}?(?:人|男|女)(?!替身)")
+UNCARDED_PERSON_MSG = ("画面句出现卡名以外的人物指代「{w}」, 而本弧选角里的 {unused} 没用上 — "
+                       "这个人就是这张卡, 用卡名原词指代 (如 闺蜜→观众替身·女); "
+                       "不该上镜的人改成物件或环境暗示")
+
+
+def uncarded_person_issue(keyframe_zh: Any, cast: Any = ()) -> str | None:
+    """画面句里的人该不该是本弧某张没用上的卡 (③ 出口闸 / ♻️ redo 质检共用)。
+    cast = 本弧选角卡名; 有闲置绑定卡 + 句中出现卡名以外的人物指代 → 问题文案; 否则 None。"""
+    kf = str(keyframe_zh or "")
+    names = [str(n) for n in (cast or ()) if n]
+    if not kf:
+        return None
+    unused = [n for n in names if n not in kf]
+    if not unused:
+        return None
+    zh = kf
+    for n in sorted(names, key=len, reverse=True):
+        zh = zh.replace(n, "◇")
+    m = _UNCARDED_PERSON_RE.search(zh)
+    return UNCARDED_PERSON_MSG.format(w=m.group(0), unused="/".join(unused)) if m else None
+
+
+# ── 倒影闸 (1125 ep4/ep5 审图实锤): 「玻璃上隐约映出他紧绷的半张脸」(ep5 s4) → 半透明人影;
+# 「隔板反射出她面部侧脸轮廓」(s20) / 「两人身影在隔板上形成重叠倒影」(s23) → 第二个桑德拉。
+# 图像模型把「人物的倒影/镜像/映出的脸」画成第二个人 — 删掉这一句, 用人物本体的姿态代替。
+_REFLECTION_RE = re.compile(
+    r"(?:映出|反射出|映照出|折射出)[^，。；、]{0,8}(?:脸|面容|身影|身形|人影|她|他)|"
+    r"(?:玻璃|镜面|隔板|水面|金属面)[^，。；、]{0,12}(?:映|反射)[^，。；、]{0,12}(?:脸|面容|身影|身形|人影|她|他)|"
+    r"(?:◇|脸|面容|身影|身形|人影|她|他)[^，。；、]{0,16}(?:倒影|镜像)|"
+    r"(?:倒影|镜像)[^，。；、]{0,4}(?:◇|脸|面容|身影|身形|人影|她|他)")
+REFLECTION_MSG = ("画面句写了人物的倒影/镜像/映出的脸「{w}」— 图像模型会把倒影画成第二个人; "
+                  "删掉这一句, 用人物本体的姿态代替")
+
+
+def reflection_issue(keyframe_zh: Any, cast: Any = ()) -> str | None:
+    """画面句里的人物倒影判定 (③ 出口闸 / ♻️ redo 质检共用)。撞上 → 问题文案; 否则 None。
+    只认和人物沾边的倒影 (脸/身影/他她/卡名) — 物件的映照 (「桌面反光里映出波形轮廓」)
+    不算。cast = 本弧选角卡名, 卡名换成了人物标记再判。"""
+    zh = str(keyframe_zh or "")
+    for n in sorted((str(n) for n in (cast or ()) if n), key=len, reverse=True):
+        zh = zh.replace(n, "◇")
+    m = _REFLECTION_RE.search(zh)
+    return REFLECTION_MSG.format(w=m.group(0)) if m else None

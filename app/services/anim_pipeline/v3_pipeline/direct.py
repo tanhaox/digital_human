@@ -22,6 +22,7 @@ from .beats import (
     drama_cols,
     is_case_arc,
     mental_hits,
+    person_subjects,
     shot_beat,
     turn_no,
 )
@@ -283,7 +284,9 @@ def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]],
         # 品牌镜豁免 (冻结资产直通, 事件槽不进渲染 — 同空事件槽闸/案例闸口径; ep4 s13/s50
         # 品牌镜被误报废镜实锤)
         if live and not s.get("brand_card"):
-            _dead = dead_shot_issue(d.get("motion"))
+            _dead = dead_shot_issue(d.get("motion"), person_subjects(
+                s.get("keyframe_zh"),
+                (arc_of.get(str(s.get("arc_id") or "")) or {}).get("cast") or []))
             if _dead:
                 iss.append(_dead)
             if (_prev is not None and not _prev.get("brand_card")
@@ -380,7 +383,8 @@ _SYS = f"""你是短视频的动画导演。输入镜清单 (镜号|槽长秒|�
 9. **事件槽 = 主体主动做的、看得见的动作** (1125 用户看片判词: 什么都不动、只有衣服在动的镜
    是废镜)。人物镜的 motion 就是 performance — 一个身体动作怎么起、怎么收 (迈步走上前 /
    转过身 / 抬手指向 / 一把推开门 / 放下手里的东西 / 抬脚跨上 / 回头看身后);
-   人物闭口 (不开口说话、不做口型)。**以下都不算动作, 写了等于没写**:
+   人物闭口 (不开口说话、不做口型)。**画面句里有人的镜, motion 必须以这个人为主语** (卡名或
+   「他/她」) — 背景物件的事件 (列车进站/灯亮起) 不能替人交差。**以下都不算动作, 写了等于没写**:
    眼神 (望向/看向/目光落在)、站着坐着不动、风吹衣摆头发、随呼吸轻晃、
    手指收紧/喉结动/下颌绷住这类细微变化、镜头怎么动。画面是纯站姿时更要给一个明确的
    动作起点 (转身/迈步/抬手/回头)。**禁心理词和结果词** (怒/慌/愣住/转为同情/自卑/明白…)

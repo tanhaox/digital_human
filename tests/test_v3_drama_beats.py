@@ -313,6 +313,12 @@ def test_adjacent_dup_rule():
     assert B.adjacent_dup_issue("观众替身·男推开门", "观众替身·男转过身",
                                 ["观众替身·男"]) is None
     assert B.adjacent_dup_issue("", "转身") is None
+    # 1125 补漏 (ep4 s9/s10 重掷后实锤): 动作短语重叠也是雷同 — 眼神/站姿词表一个不沾
+    msg2 = B.adjacent_dup_issue("他双脚并立在黄线后，随后抬脚向前迈出半步又停住",
+                                "替身从安全区边缘抬脚向前迈出半步，鞋尖压近黄线")
+    assert msg2 and "抬脚向前迈出半步" in msg2
+    # 名词短语重叠不算 (上面「总裁握刀的手」一组仍放行), 整个动作重叠才算
+    assert B.adjacent_dup_issue("他伸手推开公司大门", "他伸手推开公司大门") is not None
 
 
 def test_dead_shot_rule_body_open_is_not_an_action():
@@ -320,6 +326,33 @@ def test_dead_shot_rule_body_open_is_not_an_action():
     assert B.dead_shot_issue("他身体从前倾缓缓坐直，双肩向后打开，头随着坐直的动作抬正")
     assert B.dead_shot_issue("他伸手打开车门，迈步走上站台") is None
     assert B.dead_shot_issue("老谭伸手推开门") is None
+
+
+def test_dead_shot_person_in_frame_needs_the_person_to_act():
+    """1125 补漏 (ep4 s9 重出后抽看实锤): 人物在画的镜, ④ 写「列车车头灯亮起…缓缓减速
+    停稳」过了废镜闸 — 画面主角替身照样站着不动。闸此前分不清「人物在画」与「空镜」。"""
+    man = ["观众替身·男"]
+    train = "隧道深处列车车头灯亮起，车身在信号灯前缓缓减速停稳"
+    assert B.dead_shot_issue(train) is None                       # 旧口径: 有动作就算过
+    assert B.dead_shot_issue(train, man) == B.PERSON_SUBJECT_MSG  # 人物在画: 物件事件不算
+    assert "以画面里的人为主语" in B.PERSON_SUBJECT_MSG            # 报病也给药
+    assert B.dead_shot_issue("替身从安全区边缘抬脚向前迈出半步", man) is None
+    assert B.dead_shot_issue("他抬手推开站台护栏的门", man) is None
+    # 中文事件槽常省主语: 身体部位 / 姿态词做主语也是「这个人」(ep4 盘上 8 镜实弹, 首版误伤)
+    for zero_subject in ("转过身正对前方，双手撑住身后桌沿，身体前倾",
+                         "垂在身侧的手臂向上抬起，手伸向墙顶边沿，身体随之前倾",
+                         "侧身转向镜头方向，抬起一只手伸出三根手指停在胸前",
+                         "身体前倾、膝盖微屈，双手伸向鞋面后停在鞋带上"):
+        assert B.dead_shot_issue(zero_subject, man) is None, zero_subject
+    # 卡名原词不在事件槽, 名段在也算 (石油公司总裁 → 总裁)
+    boss = B.dead_shot_issue("总裁在树干分叉处双臂用力攀上更高一层枝干，随即直起身",
+                             ["石油公司总裁"])
+    assert boss is None
+    # 「人物在画」只认卡名原词出现在画面句里
+    kf = "地铁站台全景，画面近端是观众替身·男的完整全身背影"
+    assert B.person_subjects(kf, ["观众替身·男", "史蒂芬·柯维"]) == ["观众替身·男"]
+    assert B.person_subjects("传送带上的机械臂抓起纸箱", man) == []
+    assert B.person_subjects(None, man) == []
 
 
 def test_back_close_rule():
@@ -336,3 +369,51 @@ def test_back_close_rule():
     # 近景但不是背影 (侧脸/露脸) → 放行
     assert B.back_close_issue("近景偏侧，观众替身·男靠在工位椅背上，眉心微蹙") is None
     assert B.back_close_issue("") is None and B.back_close_issue(None) is None
+
+
+def test_uncarded_person_rule():
+    """1125 ep5 首批审图实锤: 画面句里的人不是卡名原词 → 没有外观锚。「闺蜜站在她右侧」
+    (该弧选角=桑德拉+观众替身·女) → 生图照桑德拉复制, s21 一张四个桑德拉。
+    判据 = 本弧有绑了却没用上的卡 + 句中出现卡名以外的人物指代 (两个条件同时成立)。"""
+    cast = ["桑德拉", "观众替身·女"]
+    hit = B.uncarded_person_issue("中景双人，桑德拉站在装置中央，闺蜜站在她右侧，闺蜜右手递出邀请函", cast)
+    assert hit and "「闺蜜」" in hit and "观众替身·女" in hit and "卡名原词" in hit   # 报病也给药
+    hit2 = B.uncarded_person_issue("近景正面，桑德拉面对装置第三象限，模糊人影与闪烁灯光在隔间内晃动", cast)
+    assert hit2 and "「人影」" in hit2
+    hit3 = B.uncarded_person_issue(
+        "侧面中景，观众替身·男坐在圆桌旁，对面一名商店老板端着咖啡杯", ["观众替身·男", "观众替身·女"])
+    assert hit3 and "观众替身·女" in hit3
+    # 两张卡都用上了 → 句里没有别的人, 放行
+    ok = ("中景双人，观众替身·女站在桑德拉右侧，观众替身·女右手递出社区主席邀请函，"
+          "桑德拉右手抬起做推辞姿态")
+    assert B.uncarded_person_issue(ok, cast) is None
+    # 有闲置卡但句里没有别的人 (单人近景) → 放行
+    assert B.uncarded_person_issue("近景侧面，桑德拉接过社区主席邀请函，右手捏着邀请函边缘", cast) is None
+    # 没有可用的卡就不拦: 匿名人物 (ep3 地铁案例「吵闹的孩子」, 案例弧规则 C1 还要求它入画)
+    # 归 ② 选角决定, 这里不越权
+    for anon in ("过道另一头几个孩子在座椅间追逐",
+                 "一名穿浅蓝衬衫的上班族站在茶水台前",
+                 "穿灰色工装的人物前臂从画面右侧伸入"):
+        assert B.uncarded_person_issue(anon, []) is None, anon
+    # 卡都在句里 + 匿名群像 (ep3 实弹: 柯维在画, 其他乘客是背景) → 没有闲置卡, 放行
+    assert B.uncarded_person_issue(
+        "全景地铁车厢：史蒂芬·柯维坐在地铁座椅上，其他乘客只是背景轮廓", ["史蒂芬·柯维"]) is None
+    assert B.uncarded_person_issue("传送带上的机械臂抓起一只纸箱，灯光亮起", cast) is None
+    assert B.uncarded_person_issue("", cast) is None and B.uncarded_person_issue(None, cast) is None
+
+
+def test_reflection_rule():
+    """1125 ep4/ep5 审图实锤: 「玻璃上映出半张脸」→ 半透明人影; 「隔板倒影」→ 第二个桑德拉。"""
+    for bad in ("玻璃上隐约映出他紧绷的半张脸，窗台上放着一盆绿植",
+                "装置透明隔板反射出她面部无眼镜的侧脸轮廓",
+                "两人身影在装置透明隔板上形成重叠倒影"):
+        assert B.reflection_issue(bad), bad
+    assert "倒影" in B.reflection_issue("两人身影在隔板上形成重叠倒影")
+    # 卡名 + 的镜像: 卡名换人物标记后算 (cast 传入才认)
+    assert B.reflection_issue("桑德拉的镜像出现在镜面中", ["桑德拉"])
+    # 光影 / 物件的映照不算 (test_v3_shots_fixtext 实弹: 「桌面反光里映出波形轮廓」曾被误伤)
+    for ok in ("暖黄侧光打在纸面上，桌面反射柔光", "灯光映在桌面，背景是虚化的商场绿植",
+               "金属框架在地面投下几何光影", "前景桌面反光里映出波形轮廓",
+               "背景磨砂玻璃隔断透出冷白灯光", "湖面上是山峦的倒影", "白板反射冷光"):
+        assert B.reflection_issue(ok) is None, ok
+    assert B.reflection_issue("", ["桑德拉"]) is None and B.reflection_issue(None) is None
