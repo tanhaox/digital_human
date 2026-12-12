@@ -524,3 +524,17 @@ WHY: ep4 实测: 运镜率 91% 固定但构成畸 — 大场景+全景 20/44=45%
      不强升、validate 弧级兜底); 全量 6f/892p 历史债不变; direct.py ruff 与 HEAD 持平
 retire_when: 模型升级重测 CAMERA_LAW 时一并复盘 (律注释自带此通道)
 ```
+
+```yaml
+条目: 卡级预检外来进程强杀清卡 (1213 用户令「直接清卡, 直接清卡后直接 ComfyUI 上卡」) —
+     gpu_service_manager._card_guard.card_preflight 外来进程分支由 0919 fail-open
+     (告警不杀等人工确认) 改为强杀 (Stop-Process -Force) + notify 留痕; 杀后 _WARN_MB
+     (4000MB) 复测兜底不变 (杀不动照样 False+告警)。0919 fail-open 作废 (supersession)
+WHY: K2 ⑥ 实测: 目标卡有外来 python 占卡 → 全流程停在「人工确认」, 用户须手动清卡才
+     能上卡 — 与 GPU 独占死命令 (ComfyUI/llama 互斥, 目标卡在岗只许当前 backend) 矛盾;
+     误杀面已由裁决矩阵其它分支兜住 (自家在岗跳过/他族停让/后端自身不自杀)
+来源案例: 1213 ep4 ⑥ K2「目标卡有外来进程 pid=19320 — 未杀, 人工确认」实锤
+验证方式: tests/test_gpu_card_guard.py 7 条 (强杀+显存回落放行 / 杀后仍占 False);
+     全量 6f/893p 历史债不变; ruff 与 HEAD 持平
+retire_when: 无 (死命令执法面)
+```
