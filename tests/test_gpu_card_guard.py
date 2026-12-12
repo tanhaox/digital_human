@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""卡级预检 (card_guard) — 裁决矩阵: 自家他族停/本服务跳/后端告警/外来告警不杀."""
+"""卡级预检 (card_guard) — 裁决矩阵: 自家他族停/本服务跳/后端告警/外来强杀清卡 (1213)."""
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,14 +67,33 @@ def test_backend_pid_warn_only(monkeypatch):
     assert ok and not kills  # 不自杀
 
 
-def test_foreign_process_warn_no_kill(monkeypatch):
+def test_foreign_process_killed(monkeypatch):
+    """1213 用户令「直接清卡, 清完 ComfyUI 直接上卡」: 外来进程强杀 (原 0919
+    fail-open 告警不杀作废); 杀后显存回落 → 返回 True 放行上卡。"""
+    import app.services.gpu_service_manager._card_guard as g
+    _apps(monkeypatch, [(UUID, 4242, "somebody.exe")])
+    _used(monkeypatch, 500)
+    kills, notes = [], []
+    monkeypatch.setattr(g.subprocess, "run",
+                        lambda a, **k: kills.append(a) or SimpleNamespace())
+    ok = card_preflight("comfyui", PINNED, tracked_pids={},
+                        stop_service=lambda k: None, notify=notes.append)
+    assert ok, notes
+    assert len(kills) == 1 and "4242" in " ".join(kills[0])  # Stop-Process 打向外来 pid
+    assert any("强杀" in n for n in notes)
+
+
+def test_foreign_killed_but_still_hot_returns_false(monkeypatch):
+    """杀后目标卡仍 >_WARN_MB (杀不动/新占) → False + 告警 (兜底复测不松)。"""
+    import app.services.gpu_service_manager._card_guard as g
     _apps(monkeypatch, [(UUID, 4242, "somebody.exe")])
     _used(monkeypatch, 6000)
-    stops, notes = [], []
+    monkeypatch.setattr(g.subprocess, "run", lambda a, **k: SimpleNamespace())
+    notes = []
     ok = card_preflight("comfyui", PINNED, tracked_pids={},
-                        stop_service=stops.append, notify=notes.append)
-    assert not ok and not stops
-    assert any("外来" in n for n in notes)  # 告警未杀 (fail-open)
+                        stop_service=lambda k: None, notify=notes.append)
+    assert not ok
+    assert any("仍占" in n for n in notes)
 
 
 def test_clean_card_returns_true(monkeypatch):

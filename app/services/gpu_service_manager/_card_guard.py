@@ -7,7 +7,8 @@
       属本服务 → 跳过 (ensure 层决定复用/重启);
       属其他 spec → 停 (让位, 同卡只许一个钉主)。
   - 后端进程自身 → 告警不自杀 (批E whisper 隔离前的遗留形态会自愈)。
-  - 外来进程 → 告警不杀 (fail-open, 0919 "外部拉起的 ComfyUI 盲区"至少有日志)。
+  - 外来进程 → 强杀清卡 (1213 用户令「直接清卡, 清完 ComfyUI 直接上卡」; 原 0919
+    fail-open 告警不杀作废 — GPU 独占死命令的执法面: 目标卡在岗只许当前 backend)。
 未钉卡 spec (env 无 CUDA_VISIBLE_DEVICES=GPU-<uuid>) → 预检跳过 (无目标卡)。
 清后复测目标卡 used, 仍超阈 → notify 告警 (调用方决策继续/中止)。
 """
@@ -108,9 +109,17 @@ def card_preflight(
             logger.warning("[gpu_svc] 后端 pid=%s 占用目标卡 %s… — 不自杀, 告警",
                            pid, uuid[:16])
         else:
-            notify(f"⚠ 目标卡有外来进程 pid={pid} ({name[-40:]}) — 未杀, 人工确认")
-            logger.warning("[gpu_svc] 外来进程 pid=%s name=%s 占目标卡 %s… (fail-open)",
+            # 1213 用户令「直接清卡, 清完 ComfyUI 直接上卡」: 外来进程从 0919 fail-open
+            # (告警不杀) 改为强杀清卡 — GPU 独占死命令的执法面: 目标卡在岗只许当前
+            # backend。误杀面已由上方分支兜住 (自家在岗/他族让位/后端自身不自杀);
+            # 杀后仍有 _WARN_MB 复测兜底 (清不动照样告警返回 False)。
+            notify(f"GPU 预清: 强杀外来进程 pid={pid} ({name[-40:]})")
+            logger.warning("[gpu_svc] 外来进程 pid=%s name=%s 占目标卡 %s… — 强杀清卡 (1213 用户令)",
                            pid, name[-60:], uuid[:16])
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 f"Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue"],
+                capture_output=True, timeout=30)
     import time
     time.sleep(1.5)  # 进程退出回收显存需要一瞬间
     used = _used_mb(uuid)
