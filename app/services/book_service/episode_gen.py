@@ -2525,6 +2525,7 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
     # 检查, 人闸问题单漏报 (ep1 终稿实犯"fd段被改写"但 _issues 不显示)。
     # 1126: include 补 constitution (宪法四查, 提示级) — 宪法里标「硬闸」却无人查的
     # 书名落位/段欠写/步数对账/预告问句 ep3 全漏实锤; 只进终检与人闸, 不进各 pass 验收
+    # 1126: include 再补 scene (场面密度两查, 提示级) — 对白场面/列表口播 (ep5 摘要流+矩阵实锤)
     _n_all = len(book.episodes) or 6          # _total_eps 只在老谭分支里定义, 这里自算
     _finale_flag = _n_all > 1 and ep.ep_index >= _n_all
     _fin = passes_mod.snapshot(
@@ -2534,7 +2535,7 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
         verbatim_paras=_fd_open_paras, hook_ref=_hook_ref,
         concepts=[str(c) for c in (_rm.get("概念") or [])],
         is_finale=_finale_flag,
-        include=("validate", "flow", "fig", "opening", "hook", "concepts", "constitution")
+        include=("validate", "flow", "fig", "opening", "hook", "concepts", "constitution", "scene")
         + (("brand",) if _is_tool_ep else ()))
     issues = passes_mod.snap_issues(_fin)
     # 1019 排重令③: 案例跨集重复兜底闸 — 喂料层已剔已用, 此处拦拐棍层 [:3000] 直喂

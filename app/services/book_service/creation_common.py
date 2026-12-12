@@ -892,6 +892,44 @@ def constitution_issues(text: str, *, book_title: str = "", target: float = 0,
     return issues
 
 
+# ── 1126 场面密度两查 (提示级): 对白场面 / 列表口播 — 修「案例是摘要不是场面」的稿感病 ──
+# 对白场面: 说动+冒号 或 ≥8 字引语 (7 集校准: 惊吓引号「紧急」「好人没好报」≤6 字不入尺;
+# 40 字内命中聚一次 — 「他说：“……”」动词+引语只算一个场面)。
+# 阈值 ≥2 (工具集): ep2 棒球故事 0 对白 / ep4 全断言 1 处中镖; ep3 手写稿 4 / ep6 披外套
+# 4 过线 — 全片唯一像「人话」的段落恰是书里自带对白的段落, 这就是判词。
+# 列表口播: 单段 ≥4 条「第X代/象限/层/类…」知识路标连发 (ep5 实锤: 四代+四象限矩阵
+# 靠耳朵架不住, 镜像律同族); 工具路标 第X问/步/招/关/灯/件 排除 (步数对账闸管辖, 宪法
+# 要求列全); 「第一句/第二句」引语分立是宪法规定框架, 不在类内, 天然不误伤。
+_SCENE_DIAL_RE = re.compile(r"[问道说答喊骂斥劝催嘀咕]：|“[^”]{8,}”")
+_SCENE_LIST_RE = re.compile(r"^第[一二两三四五六七八九十]+(?:代|象限|层|类|条|桶|格|型|阶段)")
+
+
+def scene_issues(text: str, *, ep_index: int = 0, is_finale: bool = False) -> list[str]:
+    """场面密度两查 (1126, 提示级): 对白场面 ≥2 (工具集) / 单段知识路标 <4 条。
+
+    ep1 (导览集) 与收官集 (装订集型, 无案例场面义务) 豁免对白尺; 列表尺全集合用。
+    """
+    issues: list[str] = []
+    text = strip_pin_marks_for_scan(text or "")
+    if not text:
+        return issues
+    if ep_index > 1 and not is_finale:
+        marks = [m.start() for m in _SCENE_DIAL_RE.finditer(text)]
+        moments = 0
+        for i, p in enumerate(marks):
+            if i == 0 or p - marks[i - 1] > 40:
+                moments += 1
+        if moments < 2:
+            issues.append(f"场面密度: 全片对白场面仅 {moments} 处 — 案例是摘要流 (只有结论没有场面); "
+                          "至少 2 处「谁+对白+转折」的真人场面 (书里自带对白的段落优先直接演)")
+    for a, b, name, body in _label_segments(text):
+        n = sum(1 for ln in body.split("\n") if _SCENE_LIST_RE.match(ln.strip()))
+        if n >= 4:
+            issues.append(f"列表口播: 「{name}」连发 {n} 条编号知识路标 — 矩阵/清单靠耳朵架不住 "
+                          "(镜像律: 连排30秒纯条目=死亡谷), 砍到 3 条内或翻成场景")
+    return issues
+
+
 # 黄金三秒钩子落位闸正交化用: 剥空白与常见标点 (弯直引号/破折号/省略号)
 _STRIP_RE = re.compile(r"[\s，。！？、：；⋯…·—\-“”\"'‘’]")
 

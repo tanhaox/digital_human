@@ -1494,7 +1494,7 @@ def edit_episode(book_id: str, n: int, body: EpisodeEdit, db: Session = Depends(
                 hook_ref=_hook_ref,
                 concepts=[str(c) for c in ((ep.roadmap_json or {}).get("概念") or [])],
                 is_finale=(_total > 1 and ep.ep_index >= _total),
-                include=("validate", "flow", "fig", "hook", "concepts", "constitution"))
+                include=("validate", "flow", "fig", "hook", "concepts", "constitution", "scene"))
             relint_issues = _passes.snap_issues(_snap)
             # 1019 排重令③: 修稿复检同规补排重闸 — 否则人改稿触发的问题单刷新会
             # 洗掉阻断标记, 确认闸被绕过 (复检视野不含生成时闸, 须重算)

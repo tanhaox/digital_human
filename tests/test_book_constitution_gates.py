@@ -266,3 +266,44 @@ def test_cta_mold_echo_fires_on_cluster_and_spares_legit_variant():
     assert any(i.startswith("转发话术同模") and "第4集" in i for i in iss), iss
     assert not any(i.startswith("转发话术同模") for i in
                    _hook_cta_echo_issues(book, book.episodes[0], far)), "ep3 合法变体 (J≈0.29) 不误报"
+
+
+# ── ⑨ 场面密度: 对白场面 + 列表口播 ────────────────────────────────────
+
+def test_scene_dialogue_floor_for_tool_eps():
+    from app.services.book_service.creation_common import scene_issues
+    dry = _script()   # 填充稿零对白
+    assert any(i.startswith("场面密度") for i in scene_issues(dry, ep_index=5))
+    live = _script(s2=_seg(2, extra="闺蜜指着计划表问：你希望我放下哪个？\n\n"),
+                   s3=_seg(3, extra="她答：先肯定，再拒绝，再感谢。\n\n"))
+    assert not any(i.startswith("场面密度") for i in scene_issues(live, ep_index=5))
+    one = _script(s2=_seg(2, extra="他厉声呵斥：你上星期也这样。"))
+    assert any(i.startswith("场面密度") and "仅 1 处" in i for i in scene_issues(one, ep_index=5))
+    # ≥8 字引语算场面, 惊吓短引号「紧急」不算
+    quoted = _script(s2=_seg(2, extra="他当场复述：“这个计划听起来不错，确实值得一试。”\n\n"))
+    assert any(i.startswith("场面密度") and "仅 1 处" in i for i in scene_issues(quoted, ep_index=5))
+    # ep1 导览集 / 收官集豁免
+    assert not any(i.startswith("场面密度") for i in scene_issues(dry, ep_index=1))
+    assert not any(i.startswith("场面密度") for i in scene_issues(dry, ep_index=7, is_finale=True))
+
+
+def test_list_recitation_gate_matrix_but_not_tool_steps():
+    from app.services.book_service.creation_common import scene_issues
+    matrix = _script(s3=_seg(3, extra="\n".join(
+        f"第{n}象限，第{n}类的事，比如举例说明范围。" for n in "一二三四") + "\n\n"))
+    iss = scene_issues(matrix, ep_index=5)
+    assert any(i.startswith("列表口播") and "核心概念拆解（二）" in i and "4 条" in i for i in iss), iss
+    steps = _script(s3=_seg(3, extra="\n".join(
+        f"第{n}问，先认刺激再谈回应说明。" for n in "一二三四") + "\n\n"))
+    assert not any(i.startswith("列表口播") for i in scene_issues(steps, ep_index=5))
+    three = _script(s3=_seg(3, extra="\n".join(
+        f"第{n}代，代表当时的通行做法。" for n in "一二三") + "\n\n"))
+    assert not any(i.startswith("列表口播") for i in scene_issues(three, ep_index=5))
+
+
+def test_snapshot_scene_is_opt_in_and_advisory():
+    text = _script()
+    assert "scene" not in P.snapshot(text, target=300, book_title=BOOK, ep_index=5,
+                                     include=("validate", "flow"))
+    snap = P.snapshot(text, target=300, book_title=BOOK, ep_index=5, include=("scene",))
+    assert snap["scene"] and all("(阻断)" not in i for i in snap["scene"])

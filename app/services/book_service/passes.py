@@ -95,7 +95,8 @@ def snapshot(text: str, *, target: float, book_title: str, require_cta: bool = F
              brand=中国品牌闸/fig=人物配额/opening=樊登逐字+ep1开场秩序/
              hook=黄金三秒钩子落位/concepts=概念覆盖闸(1103 S2 阻断级,
              concepts 参数喂 roadmap 概念表)/constitution=宪法四查(1126 提示级,
-             只进终检与人闸 — 各 LLM pass 的验收快照不含它, 免得提示级问题触发重试) —
+             只进终检与人闸 — 各 LLM pass 的验收快照不含它, 免得提示级问题触发重试)/
+             scene=场面密度两查(1126 提示级, 对白场面+列表口播) —
              按 pass 语义取。
     verbatim_paras: 樊登开局逐字段 (ep1); hook_ref: 路线图黄金三秒钩子 (工具/收官集)。
     is_finale: 收官集 (宪法四查的书名处数与预告问句对收官集豁免)。
@@ -104,7 +105,7 @@ def snapshot(text: str, *, target: float, book_title: str, require_cta: bool = F
                                   constitution_issues,
                                   ep1_opening_order_issues,
                                   fandeng_opening_issues, hook_position_issues,
-                                  section_flow_issues, validate_script)
+                                  scene_issues, section_flow_issues, validate_script)
     snap: dict[str, list[str]] = {}
     if "validate" in include:
         snap["validate"] = list(validate_script(text, target, book_title=book_title,
@@ -128,6 +129,8 @@ def snapshot(text: str, *, target: float, book_title: str, require_cta: bool = F
     if "constitution" in include:
         snap["constitution"] = constitution_issues(text, book_title=book_title, target=target,
                                                    ep_index=ep_index, is_finale=is_finale)
+    if "scene" in include:
+        snap["scene"] = scene_issues(text, ep_index=ep_index, is_finale=is_finale)
     return snap
 
 
