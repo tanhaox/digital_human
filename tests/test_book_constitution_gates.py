@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.book_service import passes as P
 from app.services.book_service.creation_common import constitution_issues
 from app.services.book_service.episode_gen import (
+    _hook_cta_echo_issues,
     _recap_stitch_issues,
     _sibling_echo_issues,
     _teaser_next_issues,
@@ -34,6 +35,12 @@ def _seg(idx: int, ratio: float = 1.0, extra: str = "") -> str:
     need = int((b - a) * 5 * ratio)
     body = "\n\n".join([FILLER] * max(1, need // len(FILLER)))
     return f"【{a}-{b}秒｜{LABELS[idx]}】\n\n{extra}{body}\n\n"
+
+
+def _seg_bare(idx: int, body: str) -> str:
+    """无垫裸段 (钩子/收尾闸专测: FILLER 跨集一字不差会污染同模比对)。"""
+    a, b = SECS[idx]
+    return f"【{a}-{b}秒｜{LABELS[idx]}】\n\n{body}\n\n"
 
 
 def _script(**kw) -> str:
@@ -229,3 +236,33 @@ def test_teaser_gates_skip_when_no_teaser_or_no_labels():
     assert any(i.startswith("预告自恋") for i in _teaser_next_issues(book2, book2.episodes[0], cur))
     book3 = _book_with_roadmap({6: ("先讲概念。\n\n下一集，为什么你天天请客吃饭，关键时刻却没人帮你？\n\n", {})})
     assert _teaser_next_issues(book3, book3.episodes[0], book3.episodes[0].script_text) == []  # 旧裸稿无钩子段标签→自指跳过; 无下集→脱锚跳过
+
+
+# ── ⑧ 跨集模去重: 钩子痛点同模 + 转发话术同模 ────────────────────────────
+
+def test_hook_pain_echo_fires_on_real_ep4_ep5_pair():
+    h4 = "为什么说，你每天忙得团团转，却说不清自己在忙什么？\n\n年终总结写不出三件真正重要的事。\n\n这集给你一份宪法撰写器，六步写完，明天就能用。"
+    h5 = "为什么说，你的日程表满满当当，年终总结却写不出三件有价值的事？\n\n这集给你一张网，把伪工作挡在门外。"
+    cur = _script(s0=_seg_bare(0, h5))
+    prev = _script(s0=_seg_bare(0, h4))
+    book = _book_with_roadmap({4: (prev, {}), 5: (cur, {})})
+    iss = _hook_cta_echo_issues(book, book.episodes[1], cur)
+    assert any(i.startswith("钩子痛点同模") and "年终总结" in i for i in iss), iss
+    # 房式句模「这集给你X」(覆 0.29) 与不同痛点不误报
+    h4b = "为什么说，你每天忙得团团转，却说不清自己在忙什么？\n\n这集给你一份宪法撰写器，六步写完，明天就能用。"
+    book_ok = _book_with_roadmap({4: (_script(s0=_seg_bare(0, h4b)), {}), 5: (cur, {})})
+    assert _hook_cta_echo_issues(book_ok, book_ok.episodes[1], cur) == []
+
+
+def test_cta_mold_echo_fires_on_cluster_and_spares_legit_variant():
+    cta4 = "转给那个还在硬扛加码的朋友，这套问话能帮他省半年弯路。"
+    cta5 = "转给那个还在硬扛加码的朋友，这张网能帮他省半年弯路。"
+    cta3 = "转给那个天天陪客户受气的乙方朋友，这四句问话，能帮他少顶十回嘴。"
+    far = _script(s6=_seg_bare(6, cta3))
+    prev = _script(s6=_seg_bare(6, cta4))
+    cur = _script(s6=_seg_bare(6, cta5))
+    book = _book_with_roadmap({3: (far, {}), 4: (prev, {}), 5: (cur, {})})
+    iss = _hook_cta_echo_issues(book, book.episodes[2], cur)
+    assert any(i.startswith("转发话术同模") and "第4集" in i for i in iss), iss
+    assert not any(i.startswith("转发话术同模") for i in
+                   _hook_cta_echo_issues(book, book.episodes[0], far)), "ep3 合法变体 (J≈0.29) 不误报"

@@ -589,6 +589,74 @@ def _teaser_next_issues(book: BookProject, ep: Episode, text: str) -> list[str]:
     return out
 
 
+def _hook_cta_echo_issues(book: BookProject, ep: Episode, text: str) -> list[str]:
+    """钩子痛点同模 + 转发话术同模 (1126, 提示级) — 跨集句模复用的确定性闸。
+
+    实锤 (高效能 7 集回放): ep4 钩子「年终总结写不出三件真正重要的事」与 ep5 钩子
+    「年终总结却写不出三件有价值的事」同一痛点连装两集 (短边覆盖率 0.57, 次高对
+    「不是你不努力」0.50); ep4/5/6 转发句同一句模「转给那个还在硬扛X的朋友…省半年
+    弯路」(J 0.55~0.74) — 连刷的观众第一反应就是 AI 量产, 一口气泄在这。旧的跨集同句
+    闸 (_sibling_echo_issues) 只抓一字不差, 抓不住这种换皮复用。
+    钩子闸: 只比相邻集 (|Δ|=1) 钩子段内容行, 短边覆盖率 ≥0.45 (7 集校准: 病灶
+    0.50/0.57, 次高 0.29 = 「这集给你X」宪法句模, 两侧余量足)。
+    转发闸: 比全部兄弟集收尾段 转给/转发 行, bigram J ≥0.5 (病灶簇 0.55~0.74, 合法
+    变体 ≤0.43)。收藏句「下次X前翻出来」是宪法规定的场景理由句模, 不入闸。
+    """
+    out: list[str] = []
+    if not text:
+        return out
+    from .creation_common import _INJECTED_LINES, _content_bigrams, _label_segments
+
+    def _lns(body: str) -> list[str]:
+        return [ln.strip() for ln in body.split("\n")
+                if len(ln.strip()) >= 10 and ln.strip() not in _INJECTED_LINES
+                and not ln.strip().startswith("我是老谭")]
+
+    segs = _label_segments(text)
+    my_hook = next((body for _a, _b, name, body in segs if "钩子" in name), "")
+    if my_hook:
+        mine = _lns(my_hook)
+        hits: list[str] = []
+        for e2 in book.episodes:
+            if abs(e2.ep_index - ep.ep_index) != 1 or not e2.script_text:
+                continue
+            other = next((body for _a, _b, name, body in _label_segments(e2.script_text)
+                          if "钩子" in name), "")
+            for l2 in _lns(other):
+                b2 = _content_bigrams(l2)
+                for l1 in mine:
+                    b1 = _content_bigrams(l1)
+                    c = len(b1 & b2) / max(min(len(b1), len(b2)), 1)
+                    if c >= 0.45:
+                        hits.append(f"「{l1[:20]}」≈第{e2.ep_index}集「{l2[:20]}」(覆{c:.0%})")
+        if hits:
+            out.append("钩子痛点同模: " + "；".join(hits[:2]) +
+                       " — 相邻集禁开同一个痛点 (连刷=复读, 按本集题材另起)")
+    my_tail = next((body for _a, _b, name, body in segs if "总结" in name), "")
+    if my_tail:
+        mine2 = [ln for ln in _lns(my_tail) if re.search(r"转给|转发", ln)]
+        cta_hits: dict[str, set[int]] = {}
+        for e2 in book.episodes:
+            if e2.ep_index == ep.ep_index or not e2.script_text:
+                continue
+            other_tail = next((body for _a, _b, name, body in _label_segments(e2.script_text)
+                               if "总结" in name), "")
+            for l2 in _lns(other_tail):
+                if not re.search(r"转给|转发", l2):
+                    continue
+                b2 = _content_bigrams(l2)
+                for l1 in mine2:
+                    b1 = _content_bigrams(l1)
+                    u = len(b1 | b2)
+                    if u and len(b1 & b2) / u >= 0.5:
+                        cta_hits.setdefault(l1, set()).add(e2.ep_index)
+        if cta_hits:
+            shown = "；".join(f"「{l[:18]}」×第{'、'.join(map(str, sorted(epns)))}集"
+                              for l, epns in list(cta_hits.items())[:2])
+            out.append(f"转发话术同模: {shown} — 转发理由按本集秘籍现造, 禁套固定句模 (同质化)")
+    return out
+
+
 # ── 1126 收口句池 (大厂案例口径三则①的收口句, 按集号轮换) — 旧版全系列注入同一句
 #    「这个动作印证了书中观点」, 每集照抄 = 平台公约的同质化内容 (ep2/ep3 原句相同, 7 集回放
 #    跨集同句实锤)。变体取自 0927 口径文档自带的「其余换说法」清单; 池里每句都只收口不评价企业。 ──
@@ -2488,6 +2556,9 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
     issues += _teaser_repeat_issues(book, ep, out)
     # 1126 预告对账闸 (提示级): 预告自恋 / 预告脱锚 — 与 T2 同源同规 (死正则同批修活)
     issues += _teaser_next_issues(book, ep, out)
+    # 1126 跨集模去重闸 (提示级): 钩子痛点同模 / 转发话术同模 — 换皮复用非逐字复用,
+    # _sibling_echo_issues (一字不差) 抓不住的那类
+    issues += _hook_cta_echo_issues(book, ep, out)
     # 1126 宪法配套跨集两查 (提示级): 回顾咬合 / 跨集同句
     issues += _recap_stitch_issues(book, ep, out)
     issues += _sibling_echo_issues(book, ep, out)
