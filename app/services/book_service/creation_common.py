@@ -719,7 +719,8 @@ def validate_script(text: str, target: float, book_title: str = "",
     # 0928 内部黑话扫描: 管线词禁入播稿 (判定钉/反馈钉实锤渗稿) — 说人话
     # 1001 补: 评论钩/微行动 (ep5 "评论钩留给你：" 被念出来实锤 — 注入层术语
     # 被模型当台词回写); 行动册/口诀是观众面词汇不禁
-    _jargon_re = re.compile(r"判定钉|反馈钉|铁证钉|证据钉|金句钉|指向陈述|收口句式|论证骨架|案例库|料仓|评论钩|微行动|闲话层|下集留个悬念|下集预告")
+    # 1126 补: 受众两层规则用语 (ep3「本质同构」/ ep2「保护焦虑同构」实锤)
+    _jargon_re = re.compile(r"判定钉|反馈钉|铁证钉|证据钉|金句钉|指向陈述|收口句式|论证骨架|案例库|料仓|评论钩|微行动|闲话层|下集留个悬念|下集预告|本质同构|机制同构")
     _jargon_hits = sorted(set(_jargon_re.findall(text or "")))
     if _jargon_hits:
         issues.append("内部黑话渗稿: " + "/".join(_jargon_hits)
@@ -810,6 +811,85 @@ def validate_script(text: str, target: float, book_title: str = "",
         if abs(end - target) > target * 0.1:
             issues.append(f"末段终点 {end}s 偏离目标 {target:.0f}s ±10%")
     return (not issues, issues)
+
+
+# ── 1126 宪法配套闸 (提示级: 文案不带「(阻断)」→ 进问题单给人看, 不拦确认, 不触发生成
+# 重试; 口径与校准见 docs/design/拆书口播宪法梳理-1126.md)。宪法里标了「硬闸」的条目此前
+# 有四条无闸, ep3 实锤全漏: 全篇不提书名 / 三个拆解段只写了规格的一半 (137/196/187 对
+# 305/305/165) / 工具名写「四步」正文只有三步 / 下集预告是陈述句还插在 CTA 中间 ──
+_CN_NUM = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_STEP_RE = re.compile(r"第([一二两三四五六七八九十])\s*(?:步|问|招|档|条|关|灯)")
+_TITLE_MARK_RE = re.compile(r"[《》\s]")
+
+
+def _label_segments(text: str) -> list[tuple[int, int, str, str]]:
+    """按时间标签切片 → [(起秒, 止秒, 段名, 段正文)]; 首个标签前的前导文本不计。"""
+    out: list[tuple[int, int, str, str]] = []
+    marks = list(_LABEL_RE.finditer(text or ""))
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        out.append((int(m.group(1)), int(m.group(2)), m.group(3).strip(), text[m.end():end]))
+    return out
+
+
+def constitution_issues(text: str, *, book_title: str = "", target: float = 0,
+                        ep_index: int = 0, is_finale: bool = False) -> list[str]:
+    """单稿可判的宪法四查 (书名落位 / 段欠写 / 步数对账 / 预告问句)。
+
+    段欠写口径: 段字数 < 段秒数×SPEECH_RATE×0.6 (规格 ≥100 字的段才查; 总字数下限 1019
+    用户令已停报, 这里补的是「哪一段空了」— 总数够也可能教学段写不满)。
+    步数对账: 工具名里的「N步」须等于正文步骤路标 (第X步/第X问…) 的个数; 正文不用编号
+    路标 (先/再/最后式) 则不判。"""
+    issues: list[str] = []
+    text = strip_pin_marks_for_scan(text or "")
+    segs = _label_segments(text)
+    flat = _TITLE_MARK_RE.sub("", text)
+    title = _TITLE_MARK_RE.sub("", book_title or "")
+    # ① 书名落位: 全片 ≥2 处, 首处落在止秒 ≤60 的段落内 (引入段价值锚句)
+    #    豁免: 首集只报书名一次 (报书名拍), 收官集书证降为注脚 (处数与位置都不查)
+    if len(title) >= 2 and segs and not is_finale:
+        n = flat.count(title)
+        first = next(((a, b, name) for a, b, name, body in segs
+                      if title in _TITLE_MARK_RE.sub("", body)), None)
+        if n == 0:
+            issues.append(f"书名缺席: 全片未出现《{book_title}》(全片至少两处, 首处须在前60秒的段落内)")
+        elif n < 2 and ep_index != 1:
+            issues.append(f"书名仅 {n} 处: 《{book_title}》全片须至少两处")
+        if first and first[1] > 60:
+            issues.append(f"书名首现晚于60秒: 首现在「{first[2]}」({first[0]}-{first[1]}秒) — "
+                          "首处须落在止秒≤60的段落")
+    # ② 段欠写 (收官集的回顾段按设计压到最短, 不查)
+    under: list[str] = []
+    for a, b, name, body in segs:
+        if is_finale and "回顾" in name:
+            continue
+        spec = (b - a) * SPEECH_RATE
+        got = len(re.sub(r"\s", "", body))
+        if spec >= 100 and got < spec * 0.6:
+            under.append(f"{name}{got}/规{spec:.0f}")
+    if under:
+        issues.append("段欠写: " + "、".join(under) + " (字数=段秒数×5的六成以下; 教学段写不满=浅)")
+    # ③ 步数对账 (《…》≥2字, 排除书名)
+    for name in set(re.findall(r"《([^》]{2,14})》", text)):
+        if title and (title in name or name in title):
+            continue
+        m = re.search(r"([一二两三四五六七八九十])步", name)
+        if not m:
+            continue
+        declared = _CN_NUM.get(m.group(1))
+        steps = set(_STEP_RE.findall(text))
+        if declared and steps and len(steps) != declared:
+            issues.append(f"步数不符: 工具名《{name}》写「{m.group(1)}步」, 正文只有 {len(steps)} 个"
+                          "步骤路标 — 承诺几步就列几步")
+    # ④ 预告=悬念问句且贴尾 (ep1 走导览拍、收官集无预告, 均不查)
+    if ep_index != 1 and not is_finale and segs:
+        lines = [ln.strip() for ln in segs[-1][3].split("\n") if ln.strip()]
+        content = [ln for ln in lines if ln not in _INJECTED_LINES and not ln.startswith("我是老谭")]
+        last = content[-1] if content else ""
+        if not (last.startswith(("下一集", "下集", "下期")) and "？" in last):
+            issues.append("预告非问句或未贴尾: 末尾内容行须是「下一集…？」式悬念问句 (贴着品牌句) — "
+                          f"现: 「{last[:24]}」")
+    return issues
 
 
 # 黄金三秒钩子落位闸正交化用: 剥空白与常见标点 (弯直引号/破折号/省略号)

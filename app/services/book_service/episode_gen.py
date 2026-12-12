@@ -538,6 +538,93 @@ def _teaser_repeat_issues(book: BookProject, ep: Episode, text: str) -> list[str
     return out
 
 
+# ── 1126 收口句池 (大厂案例口径三则①的收口句, 按集号轮换) — 旧版全系列注入同一句
+#    「这个动作印证了书中观点」, 每集照抄 = 平台公约的同质化内容 (ep2/ep3 原句相同, 7 集回放
+#    跨集同句实锤)。变体取自 0927 口径文档自带的「其余换说法」清单; 池里每句都只收口不评价企业。 ──
+_CLOSING_POOL = (
+    "这个动作，正好是书里那个观点的注脚。",
+    "书里的原话，搁在这儿正合适。",
+    "作者在书里举的那个例子，说的就是这种做法。",
+    "这一步棋，踩的正是书里讲的那个道理。",
+    "书里讲的那个道理，在这一步上看得最清楚。",
+)
+
+
+def _closing_line(ep_index: int) -> str:
+    return _CLOSING_POOL[(max(int(ep_index or 1), 1) - 2) % len(_CLOSING_POOL)]
+
+
+# ── 1126 宪法配套跨集两查 (提示级: 文案不带「(阻断)」; 与上面三道跨集排重同位 —
+# 生成终检 + 修稿复检同规。单稿四查见 creation_common.constitution_issues) ──
+def _recap_stitch_issues(book: BookProject, ep: Episode, text: str) -> list[str]:
+    """回顾咬合: 「上集我们问：X」的 X 须在上一集**现稿**结尾找得到。
+
+    实锤: ep3 的回顾引的是 ep2 重生成前的旧问题 (ep2 11-18 重生成后无人回头同步)。
+    生成时喂的是上一集当时的尾巴 (generate_episode「上集尾部」), 之后上一集改稿/重生成
+    即失效 — 此闸现读现比。回顾段没引上集问题 = 不判 (写法问题归顺稿 pass)。"""
+    if ep.ep_index <= 1 or not text:
+        return []
+    prev = next((e2 for e2 in book.episodes if e2.ep_index == ep.ep_index - 1), None)
+    if not prev or not prev.script_text:
+        return []
+    from .creation_common import _content_bigrams
+    m = re.search(r"上集[^。！？\n]{0,8}问[：:，]?\s*([^。！？\n]{6,})", text)
+    if not m:
+        return []
+    q = m.group(1)
+    bq = _content_bigrams(q)
+    bt = _content_bigrams(prev.script_text[-400:])
+    if bq and bt and len(bq & bt) / len(bq) < 0.3:
+        return [f"回顾失配: 「上集我们问：{q[:26]}」在上一集现稿结尾找不到 — "
+                "上一集重生成/改稿后本集回顾须同步 (咬合件=上一集结尾留下的悬念问句)"]
+    return []
+
+
+_ECHO_STRIP_RE = re.compile(r"[\s，。！？；：、“”‘’\"'（）()《》〈〉—…·\-~！!?:;,.|]")
+
+
+def _sibling_echo_issues(book: BookProject, ep: Episode, text: str) -> list[str]:
+    """跨集同句: 与兄弟集一字不差的句子 (去标点 ≥12 字)。
+
+    平台公约把「同质化内容」列为低质; 集间写死的转发话术/收口句/CTA 是主要来源
+    (ep3/ep4 同一句「转给那个还在硬扛加码的朋友…」7 集回放实锤)。豁免: 系统注入行
+    (身份句/品牌句/打字卡)、时间标签行、本集回顾段 (引用上一集预告问句是设计好的
+    回声)。各兄弟集的命中合并成一条, 按撞的集数排。"""
+    if not text:
+        return []
+    from .creation_common import _INJECTED_LINES, _label_segments
+
+    def _sents(t: str) -> set[str]:
+        out: set[str] = set()
+        for s in re.split(r"[。！？\n】]", t or ""):      # 】 把标签行切成孤立碎片
+            s = s.strip()
+            if not s or "【" in s or "｜" in s or s in _INJECTED_LINES or s.startswith("我是老谭"):
+                continue
+            k = _ECHO_STRIP_RE.sub("", s)
+            if len(k) >= 12:
+                out.add(k)
+        return out
+
+    exempt = set()
+    for _a, _b, _name, _body in _label_segments(text):
+        if "回顾" in _name:
+            exempt |= _sents(_body)
+    mine = _sents(text) - exempt
+    if not mine:
+        return []
+    echo: dict[str, list[int]] = {}
+    for e2 in sorted(book.episodes, key=lambda x: x.ep_index):
+        if e2.ep_index == ep.ep_index or not e2.script_text:
+            continue
+        for k in mine & _sents(e2.script_text):
+            echo.setdefault(k, []).append(e2.ep_index)
+    if not echo:
+        return []
+    top = sorted(echo.items(), key=lambda kv: (len(kv[1]), len(kv[0])), reverse=True)
+    shown = " / ".join(f"「{k[:20]}」×第{'、'.join(map(str, v))}集" for k, v in top[:3])
+    return [f"跨集同句: {len(echo)} 句与兄弟集一字不差 — {shown} (集间固定话术=同质化, 按本集秘籍现造)"]
+
+
 def _story_dup_issues(book: BookProject, ep: Episode, script: str) -> list[str]:
     """兜底闸: 新稿锚中的故事条目已被兄弟集讲过 → 工具集(2..N-1)阻断, ep1/末集提示
     (集型使命: 头尾集点名前集案例是合法导览, 只提醒不拦)。"""
@@ -623,12 +710,11 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
         base = base.replace("【系列框架词】", _series_word)
     # 附加指令的人设差异化片段 (静=女性成长场景 / 老谭=职场认知场景)
     if _is_laotan:
-        _hint_plain = ("7. 专业概念口播必须翻译成大白话，用职场晋升/带团队/跳槽决策/饭局"
-                       "的生活例子解释（“你说得好”不如“你一听就懂”），不裸甩专业术语。\n")
-        _hint_hook = ("8. 钩子(ep2-6)=断言+锤式, 严格按模板【钩子铁律·ep2-6】执行; ep1 不用此式 (按开局铁律八拍); "
-                      "禁渗后续集核心概念; "
-                      "结尾钩子问题绑定本集视角的真实困境, 自然引导留言或追下集。"
-                      "(书为主体/金句独立成行/设问锚点节奏 模板已有铁律, 不在此复述)\n")
+        # 1126 宪法单源化: 老谭线的静态规则只在 config/laotan-book.txt 写一遍。旧版在这里手抄第二份,
+        # 与模板打架 (「自然引导留言」对「钩≠邀请」; 引用了不存在的章节名「钩子铁律·ep2-6」「开局铁律
+        # 八拍」)。这里只留每集数据; 静读书分支的字符串不动 (隔离铁链: 另一条线零改动)。
+        _hint_plain = ""
+        _hint_hook = ""
         _self_ban = "'我是XX/我是老谭'自称"
         # 受众两层 (0914 用户令: L1 书定主线全篇不换 + 闲话层按轴搭桥):
         # L1 = 目标读者画像 (书定); 闲话层 = roadmap 分配 (轴+组, 池在受众地图)
@@ -682,15 +768,12 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                          + "；上下层: "
                          + " / ".join(f"{p.get('group')}(桥:{p.get('bridge')})" for p in (_am.get("上下层") or []))
                          + "\n")
+        # 1126: 受众数据 (L1 / 地图池 / 闲话层) — 规则句 (受众两层铁律/桥=机制同构) 在宪法 §4.4
         _hint_views = (
-            f"受众两层铁律: 主线'你'全篇只对 L1 说 —【本集主受众】{_l1}; "
-            "钩子认领只认领 L1 一个 (禁多类人排比); 论证/工具/诊断问全归 L1。\n"
+            f"【本集受众数据】本集主受众 L1: {_l1}\n"
             + (_pool_txt if _pool_txt else "")
-            + ((f"本集闲话层 (总纲分配, 迁移落地/共鸣处点名, 每组必带桥句): {_chat_txt} — "
-                "点名即在对应块真落地一次 (点名+具体场景+桥); 桥=机制同构, 禁鸡汤桥。\n"
-                if _chat_txt else
-                "本集闲话层未分配 (旧总纲): 迁移落地处沿两轴各搭一桥 (上下游一处/上下层一处), "
-                "必带桥句, 禁凭空多点人群。\n") if _chatter_ep else ""))
+            + ((f"本集闲话层: {_chat_txt}\n" if _chat_txt else "本集闲话层: 未分配\n")
+               if _chatter_ep else ""))
         _secret = str(_rm.get("本集秘籍") or "")
         # 0909 四模型评审新列: 钩子/赌注/数据钉 + 行动册预告 (每集注入)
         _hook3 = str(_rm.get("黄金三秒钩子") or "")
@@ -700,10 +783,15 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
         _comp = str(_rm.get("构件") or "")
         _hook_extra = ""
         _case_ban_text = ""  # 1103 Z+ 占坑硬禁令 (顶部注入)
+        # 1126: 系列框架词 (钦定) 作为本集数据给出 + 首现自解释的写法 — ep3 新稿实锤: 钩子只说
+        # 「一件顺手的工具」, 回顾段裸写「第二件工具」被首现自解释闸打回; 规则在宪法 §4.6
+        _sw0 = _series_word or f"{_cn(_tool_n)}件工具"
+        _hook_extra += (f"系列框架词 (本系列钦定, 只用这一套): {_sw0} — 首现须同句自解释 "
+                        f"(如「这套课一共{_sw0}」, 之后再单独说「第X件」)\n")
         if _card:
             _hook_extra += f"首行固定输出「打字卡：{_card}」(书级固定卡, 全系列同一句, 一字不改)。\n"
         if _comp:
-            _hook_extra += f"本集构件 (按此执行, 禁换其他): {_comp} — 开场/论证序/金句形态/结尾方式四词对应执行, 与前集不同型是设计意图。\n"
+            _hook_extra += f"本集构件 (开场形态/论证序/金句形态/结尾风格, 与前集不同型是设计意图): {_comp}\n"
         # 拆解三步 (0913b 治段落割裂): 总纲分配三块内容边界, 生成器只执行禁自选;
         # 仅工具集注入 — 大钩子集 (开局八拍+书三件套+导览) 与行动册集 (纯干货装订)
         # 结构另由开局/收官铁律定; 旧总纲无此列时从秘籍 ①②③ 标记确定性兜底切三步
@@ -712,10 +800,9 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                 and all(str(s).strip() for s in _steps)):
             _steps = derive_breakdown_steps(_secret)
         if isinstance(_steps, list) and len(_steps) == 3:
-            _hook_extra += ("本集拆解三步 (总纲分配, 拆解一/二/三各走一步, 禁自选禁换序): "
-                            f"①{str(_steps[0])} / ②{str(_steps[1])} / ③{str(_steps[2])} — "
-                            "每块第一句=步骤路标句 (点出第几步/档, 接住上块尾, 半句回指可用); "
-                            "本步的钉/机制/行动只在本步块讲, 禁第一块把三步总览完, 禁回炒已走完的步。\n")
+            # 1126: 路标句/单步单讲等规则在宪法 §3.4; 这里只给三步的名目 (路标句须用骨架的步骤名)
+            _hook_extra += ("本集拆解三步 (总纲分配, 拆解一/二/三各走一步): "
+                            f"①{str(_steps[0])} / ②{str(_steps[1])} / ③{str(_steps[2])}\n")
         # 0930 跨集案例去重 (蒙牛撞 ep3 关联定位实锤 — 幽默 pass 换案带进来的):
         # 案例库名单 ∩ 前集稿文本 → 禁用清单注入, 生成层防偷前集正主案例
         _used_cases = []
@@ -766,117 +853,60 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
         if _concept_list:
             _hook_extra += ("本集概念表 (正文须逐个点名讲到, 用原词, 近义替换不算): "
                             + "、".join(_concept_list) + "\n")
-        if _hook3:
-            _hook_extra += (f"黄金三秒钩子(开头3秒必用, 1018 升级: 改疑问句式输出 — "
-                            f"'为什么说，{ _hook3.rstrip('。！？')}？'式, 问句比陈述勾人往下听): {_hook3}\n")
+        # 1126: 旧版把整条路线图钩子拼成一个问句喂回去 ('为什么说，{整句钩子}？' = 三个分句连成一个
+        # 问句, 每集照抄) — 只给断言原文, 问句由宪法 §3.2 的形态现造; ep1 走六拍开局不注入 (与
+        # 「开头3秒必用」打架, 校验器对 ep1 本就豁免)
+        if _hook3 and _is_tool_ep:
+            _hook_extra += f"黄金三秒钩子 (路线图断言原文, 改疑问式开段): {_hook3}\n"
         if _stake:
             _hook_extra += f"本集赌注层级(开场结尾按此写): {_stake}\n"
         if _datanail:
             _hook_extra += f"本集数据钉(正文中真实引用): {_datanail}\n"
-        # 行动册预告 (0914 动态; 1019 B4b 钦定化: 旧注入明令写"X步转型的第X步"与
-        # B1 钦定令正面打架 — R3 实锤 计数混用主源头): 册=末集, 集数随书, 词随钦定
+        # 行动册预告 (0914 动态; 1019 B4b 钦定化): 册=末集, 集数随书, 词随钦定。
+        # 1126: 旧注入「统一放在第N集行动册等你」与 validate_script 的收尾计数收口闸正面打架
+        # (生成器叫写、校验器判违规, ep3 meta「收尾计数收口: 第7集行动册」实锤) — 宪法 §3.6
+        # 与校验器对齐为「末集」; 回顾段首现自解释/件序/站队钩/CTA 规格全在宪法, 此处只留数据
         _sw = _series_word or f"{_cn(_tool_n)}件工具"
         _booklet_line = (
-            f"'这是{_sw}里的第{_cn(ep.ep_index - 1)}件, 整套{_sw}的行动清单"
-            f"统一放在第{_total_eps}集行动册等你'(第{_total_eps}集兑现交棒; "
-            "本集首现即带自解释半句)") if _is_tool_ep else (
-            f"'这{_total_eps}集一集交付一件, 完整行动册在第{_total_eps}集装订'")
-        _hook_extra += ("结尾行动册预告: " + _booklet_line + "; "
-                        f"回顾段拼图位**前埋**'{_sw}'概念 — 首现即自解释; "
-                        "总结段呼应但换说法, 禁与回顾段同句 (复读段闸执法); "
-                        f"0930 点评: 250s 才首次出现'{_sw}'观众会疑惑; "
-                        "互动问=评论钩站队优先 (给可对线立场, 最好是本集要反驳的那个; "
-                        "进阶=两派对立式'很多人说X/还有人说Y/你站哪边', 两派须真实存在禁稻草人; "
-                        "或低门槛晒经历'报个名'式; 总结段只放一个问主推站队钩, "
-                        "禁自曝短处式'贴出来让大家帮你判断'✗, "
-                        "禁与回顾段诊断问同款复读, 禁'你怎么看'); "
-                        "下集预告=悬念问句(禁结论句/禁说破后续集概念); "
-                        "转发/收藏CTA=收尾段末唯一一处且每集现造: 对象/理由从本集秘籍出发"
-                        "(集与集必须不同句, 系列连播同句=观众疲劳), 收藏给场景理由, "
-                        "句式按本集话题轮换; "
-                        "禁渗后续集核心概念(后面集要展开的答案/隐喻只留悬念)。\n")
+            f"这是{_sw}里的第{_cn(ep.ep_index - 1)}件, 整套{_sw}的行动清单统一放在末集行动册等你"
+            if _is_tool_ep else "")
+        if _booklet_line:
+            _hook_extra += ("行动册预告句 (总结段, 与系列感合流一句; 回顾段已提则换说法): "
+                            + _booklet_line + "\n")
+        # 1126 收口句池: 旧版全系列写死同一句 = 平台公约的同质化内容 (ep2/ep3 原句相同);
+        # 口径三则①(不评企业好坏) 不变, 只按集号轮换说法 (变体取自 0927 口径文档自带的换说法清单)
+        _hook_extra += f"本集收口句 (大厂案例之后用, 全篇仅此一句): {_closing_line(ep.ep_index)}\n"
         _figure = str(_rm.get("贯穿人物") or "")
         if _figure:
-            _hook_extra += ("贯穿人物出场配额·全稿≤3处, 各有职能不重复 "
-                            "(0930 用户实锤'反复讲太啰嗦' — 人物被四个规则拽进四个功能块): "
-                            "①钩子=反差结论两三句 (名字+核心事实+反差, 禁延伸禁总结腔); "
-                            "②中段(拆解一或二)=完整故事**仅此一次** (困境/选择/代价); "
-                            "③拆解三若用人物=只许**拿工具量化** (拿本集口诀/问话量她: 占的维度/"
-                            "刻度/判定结果三行式, 禁重述故事事实); "
-                            "④总结=身份重述一句 ('他不是换工作, 是换了一个赛道'式, "
-                            "按本集人物现造 — 全片情感高潮在这一句) 禁跟事实复述; "
-                            "本集人物料: " + _figure + "\n")
-        _hook_extra += ("判定刻度铁律: 秘籍判定必须给可操作刻度(翻账本/比例线/'五年前没这词'), "
-                        "禁'主要来自/很多'模糊词 — 观众拿账就能圈出自己。\n")
-        _hook_extra += ("**真副总裁语感铁律 **: 每句洞察必须带'我什么场景看到的'痕迹 — "
-                        "禁平空断言式句型('XX年前就有人看透'/'做X的人都知道'/'这是基本逻辑' — "
-                        "没身份锚, 谁都能说); 场景按本集话题现造 (讲钱→审合同/算账; 讲人→招聘/留人; "
-                        "讲取舍→砍项目), 禁套别的话题场景 — 格局=场景记忆, 不是总结陈词。\n")
+            _hook_extra += f"贯穿人物: {_figure}\n"      # 出场配额/职能/个人锚在宪法 §3.6 §4.2
         if ep.ep_index == 1:
             # 后续集核心概念清单 (动态取自各集 roadmap, 通用机制禁手填个案)
             _next_concepts = sorted({str(c) for e2 in book.episodes
                                      if e2.ep_index > ep.ep_index
                                      for c in ((e2.roadmap_json or {}).get("概念") or [])})[:8]
             _nc_tip = f" (禁渗清单: {'、'.join(_next_concepts)})" if _next_concepts else ""
+            _card_open = ""      # 打字卡行由 _hook_extra 开头统一给 (见上), 首集不再另写一遍
+            _ep_facts = (f"本系列共{_total_eps}集: 第2~{_total_eps - 1}集一集一件工具, "
+                         f"第{_total_eps}集行动册装订。\n")
             if _fd_open_paras:
-                # 拼装式开局 (樊登开局逐字段在): 骨架逐字, 生成只做缝合与 L1 代入
-                _card_open = (f"首行固定输出「打字卡：{_card}」(书级固定卡一字不改) → " if _card else
-                              "首行单独输出「打字卡：…」定场卡 (无口播) — 对'你'的收益承诺两承重 "
-                              "(86万赞真锚式: [每晚睡前式低成本行为], [时间窗]后, 你的[收益主体]"
-                              "超过[90%式量化]的人; 1029 两秒令: 整卡2s读完≤40字, 提亮只两段; "
-                              "零上下文铁律: 每个词冷启动秒懂, 收益翻成大白话(财商式), "
-                              "禁系列内部词汇(集数词/工具/判定/行动册); 书主角反差不进卡) → ")
-                # 1018 C3 (R2, 已拍板六拍③去作者): fd 锁段第1段含作者介绍时, ③拍
-                # 动态去作者 — 旧文案 ③+锁段1 各介绍一遍作者 = 双开篇架构性复读
-                # (ep1 实锤: 车轱辘话打回但去重pass删不动锁段)。
+                # 1018 C3 (R2, 已拍板六拍③去作者): fd 锁段第1段含作者介绍时, ③拍动态去作者 —
+                # 旧文案 ③+锁段1 各介绍一遍作者 = 双开篇架构性复读 (ep1 实锤: 车轱辘话打回但
+                # 去重pass删不动锁段)。
                 _au_toks = [t for t in re.split(r"[（(·\s]", str(book.author or ""))
                             if len(t) >= 2] or []
                 _fd1_has_author = bool(_fd_open_paras) and any(
                     tok in (_fd_open_paras[0] or "") for tok in _au_toks)
-                _beat3 = ("③硬核宣言(只报书不报作者 — 作者由逐字段第1段引入, 禁重复介绍) → "
-                          if _fd1_has_author else "③硬核宣言+作者(啃什么书为什么硬) → ")
-                _hint_ep_type = ("ep1 大钩子集 · 拼装式开局 (老谭第一人称经历零出场 — 禁'我踩过/我当年/我管过'式, "
-                                 "场景血肉只用书里事实和观众处境): "
-                                 + _card_open
-                                 + "**权威梯六拍** (86万赞真锚开场模式, ~30s): ②报书名(一句, 禁讲内容) → "
-                                 + _beat3
-                                 + "④地位拍×2(纪录/反差各一句, 蒸馏料实供) → "
-                                 "⑤'说实话'式自谦反转(降期待立信任) → ⑥价值承诺(最精华+明天就能用上+'全揉进这次拆书里', "
-                                 "禁报集数/系列长度 — 30s不给压力, 集数留到导览拍) → "
-                                 "⑦受众认领+收益(L1 一句点名+听完会怎样) → "
-                                 "**六拍完才进钩子**: 【开局逐字段】第1段**逐字**接上 (故事钩子, 痛点悬念由它扛); "
-                                 "缺口/共情预判压成一两句缝织在六拍与第1段之间, 禁整拍展开 (认领拍已代入, 禁重复); "
-                                 "缝里或导览总起前**沿两轴各搭一桥**点名闲话人群 (带桥句, '你不做这行也一样…'式 — "
-                                 "ep1 是系列受众最宽的一集, 闲话池不用=白炼) → "
-                                 "拆解区 = 第2-3段**逐字**(元问题深挖)+一口最反常识预演(轻悬念) → "
-                                 "系列导览(钩子清单式: 每行=动词+工具+半句为什么要听, 总起用【系列收益承诺】收益链) → 收尾承诺+下集预告。"
-                                 "**逐字段一字不改 (⟦⟧原话保护): 禁增删改字/换词/压缩/拆段重排; "
-                                 "**数字形态也是字** — 原文里的数字『N户/90%/19XX年』一律照抄阿拉伯数字, "
-                                 "禁改『三百六十五户/百分之九十/一九二八年』(TTS 自己会念, 稿面必须原样); "
-                                 "段落标签行只许插在句号处, 不算改动**; 禁教任何工具; "
-                                 f"**禁渗后续集核心概念**{_nc_tip}; "
-                                 f"导览=总起【系列收益承诺】的收益链一句+每个工具集一行钩子 "
-                                 f"(动词+工具名+半句为什么要听, 禁目录腔裸报名; 本系列共{_total_eps}集: "
-                                 f"第2~{_total_eps-1}集一集一件工具, 第{_total_eps}集行动册装订)。\n" + _hook_extra)
+                _beat3 = ("本集③拍只报书不报作者 (作者由逐字段第1段引入, 禁重复介绍)\n"
+                          if _fd1_has_author else "本集③拍=硬核宣言+作者\n")
+                # 1126: 拼装式开局的规则 (逐字段一字不改/六拍/导览) 在宪法 §3.7A; 这里只留本集数据
+                _hint_ep_type = ("ep类型: ep1 大钩子集 · 拼装式开局 (【樊登开局逐字段】在: 第1段放六拍"
+                                 "之后当故事钩子, 第2-3段当拆解区)\n" + _card_open + _beat3 + _ep_facts
+                                 + f"禁渗后续集核心概念{_nc_tip}\n" + _hook_extra)
             else:
-                _card_open8 = (f"首行固定输出「打字卡：{_card}」(书级固定卡一字不改); " if _card else
-                               "首行单独输出「打字卡：…」定场卡 (无口播; 对'你'的收益承诺两承重 (1029 两秒版), 痛点落在观众本人); ")
-                _hint_ep_type = (f"ep1 大钩子集 · 收益承诺开局 (按模板【开局铁律·ep1】权威梯; "
-                                 f"老谭第一人称经历零出场, 禁'我踩过/我当年/我管过'式): "
-                                 + _card_open8
-                                 + "~6s开口=硬核宣言(啃什么书为什么硬, 禁断言锤禁问候); ~19s代入日常; "
-                             "~30s痛点悬念(悬而不答); ~42s缺口(没人教过); ~51s共情预判(替观众说出想划走的念头); "
-                             "**书三件套硬拍各≥2句: ⑦书地位(版本/纪录/反差) ⑧作者(谁+凭什么资格写, 禁虚构) "
-                             "⑨元问题(这本书回答的那个问题, 用【本书元问题】料) — 缺一即违规, "
-                             f"这是观众决定跟不跟这{_total_eps}集系列的信任地基**; "
-                             "**拆解区=元问题深挖+一口最反常识预演 (禁教任何工具 — 工具是工具集的事)**; "
-                             "前95s句均≤18字、每拍一新信息、大转折卡3/30/60s检查点; "
-                             "引入段价值锚句(≥2具体物真实落差: 年份/数字/代名作)自然带书; "
-                             f"**禁渗后续集核心概念**{_nc_tip} — 后面集要展开的答案/论证只能留悬念; "
-                             "但系列导览拍(⑩)的工具**点名**不在此列: 点名≠剧透, 展开论证才是剧透。"
-                             f"导览=钩子清单式: 总起【系列收益承诺】收益链+每个工具集一行钩子(动词+工具名+半句为什么要听, 禁目录腔) "
-                             f"(本系列共{_total_eps}集: 第2~{_total_eps-1}集一集一件工具, 第{_total_eps}集行动册装订)。\n"
-                             + _hook_extra)
+                _hint_ep_type = ("ep类型: ep1 大钩子集 (权威梯六拍开局, 六拍材料见下方【为什么值得读】"
+                                 "【本书元问题】【系列收益承诺】料)\n" + _card_open
+                                 + "本集③拍=硬核宣言+作者\n" + _ep_facts
+                                 + f"禁渗后续集核心概念{_nc_tip}\n" + _hook_extra)
         elif _is_finale:
             # 0914 行动册集; 1005 密度爆炸令 (用户: 绝对的干, 绝对的信息密度爆炸):
             # K件工具逐件一页精炼, 每页三件套 (与宪法【行动册集】块同向 — 双端锚定)
@@ -889,50 +919,18 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                     _secrets_all.append(f"第{_cn(e.ep_index - 1)}件: {sc}")
             _secrets_block = "\n".join(_secrets_all)
             _hint_ep_type = ((f"首行固定输出「打字卡：{_card}」(书级固定卡一字不改)。\n" if _card else "")
-                             + f"行动册集 (末集) · 密度爆炸 (绝对的干): 下面{_cn(_tool_n)}件工具"
-                             "逐件一页精炼, **每页三件套缺一即废稿**: ①怎么填(输入项+步骤, "
-                             "可执行指令式) ②过线判据(数字化刻度, 观众拿自己数据能对号) "
-                             "③误用警告(填错的样子一句)。工具'是什么'全页限一句 — "
-                             "名词解释不是信息, 刻度和动作才是; 每页主案例=中国企业/当下可感, "
-                             "书证钉只当一句注脚(与干度冲突时删书证); 禁'我读了三遍/下面原话念给你听'式引文报幕 — 汇总篇节奏优先, 书证半句注脚直嵌, 不整句朗读。"
+                             + f"ep类型: 行动册集 (末集) — {_cn(_tool_n)}件工具逐件一页精炼, "
+                             "每页三件套/宁深勿全/零空转等规则见宪法 §3.7B。\n"
                              # 1019 去书疤痕: 旧地板 1250-1380 是 300s 手调值且低于平台包络
                              # 下限 — 统一按本集 target 的修复带动态取 (跨时长书不再失真)
                              f"字数地板: 成品 {word_band(float(ep.target_duration_sec or 300))[0]}"
                              f"-{word_band(float(ep.target_duration_sec or 300))[1]} 字 "
-                             "(只到三件套骨架没到地板 = 未装订完); "
-                             "每件工具页三件套之外必须带 ≥1 个具体案例或数字锚 — "
-                             "**优先复用前集已建立的人物案例** (本系列教过的人物观众已认识, "
-                             "收官集复用零认知成本; 案例库中国企业/书中故事次之); "
-                             f"全 shallow ({_cn(_tool_n)}件各三行裸骨架) = 废稿。"
-                             f"{_cn(_tool_n)}件×(三件套+案例)若超字数预算 → 宁深勿全: "
-                             f"砍到{_cn(_tool_n - 1)}件深讲(每件≥350字)+其余一页索引(指路合集), "
-                             "禁名词目录, "
-                             f"也禁 {_cn(_tool_n)} 件全浅的中间路线。"
-                             "零空转: 承接/仪式感压最少, 每句自检'删掉这句观众少知道什么?'"
-                             "答不上来=删句 — 观众以后翻这集是来抄作业的, 不是背工具名。"
-                             "交棒句/集数计数/转发CTA 由系统结尾统一注入, 稿内禁写"
-                             "(禁'这套系统…是你的'式交棒/禁'七集/五件'计数收口/禁'转给…'CTA); "
-                             "收官互动=观众自发晒全系列微行动作业(非提问, 稿内禁平台词邀请); 系列完结语禁下集预告。"
-                             f"\n【{_cn(_tool_n)}件工具全文(逐件精炼成页)】\n{_secrets_block}\n")
+                             "(只到三件套骨架没到地板 = 未装订完)。\n"
+                             f"【{_cn(_tool_n)}件工具全文(逐件精炼成页)】\n{_secrets_block}\n")
         elif _is_tool_ep:
-            _hint_ep_type = (f"工具集 (本集=第{_cn(ep.ep_index - 1)}/{_cn(_tool_n)}件, 一集完整交付一件工具): "
-                             "回顾段三合一+评论钩: 开场=**回收上集尾部留下的悬念问句** "
-                             "(【上集尾部】料里的问句, 转成'上集我们问:…'式, 禁弃问句改讲概念; "
-                             "1018 自锚定: 上集答案必须跟半句大白话翻译, 新观众没看过上集也当场能懂, "
-                             "段末把开场疑问重新拎半句引向本集拆解 — 钩子答案线不能断在回顾里) "
-                             "→ 一句给答案方向 → 本集拼图位+诊断问; "
-                             "**段末=痒点钩 (1018 v3 — 1:30 法则: 用户互动决策全在前90s完成; "
-                             "17集仅2条真实评论实锤, 旧'报数打卡/硬邀请'型全废)**: "
-                             "留一句让观众'有话想说'的痒点句 — 客户镜头从【受众地图】L1 现取 "
-                             f"(本集 L1: {_l1[:60]}; 场景按 L1 痒处现造, 禁套别的书受众), "
-                             "四型轮换禁连用: 对号断言 ('[按L1处境造一句对号断言]') / "
-                             "自曝镜像 ('[老谭自曝一件与L1同处境的糗事半句]') / "
-                             "时机叩问 ('这一层我是第几年才看破的, 你是第几年？') / 反差留白 ('[本集反直觉结论倒着说半句]'); "
-                             "**钩≠邀请: '评论区/留言/聊聊/说说/打在/报个到/教教我/打卡'等平台词与邀请令一律禁写** "
-                             "(痒点句本身即钩, 观众想说自己会说; 平台词只占字数催流失); "
-                             "零披露成本 (观众接话无需当众认怂); 身份落款由系统注入不写稿; "
-                             "本集骨架一行速览 (秘籍三档各半句)。三案六句内完成, 禁'上集我们讲了'复述腔; "
-                             "禁回顾段展开人物故事 (埋点一句即可, 兑付留片尾)。\n" + _hook_extra)
+            # 1126: 回顾段三合一/痒点钩/钩≠邀请等规则在宪法 §3.3; 这里只留本集数据
+            _hint_ep_type = (f"ep类型: 工具集 (本集=第{_cn(ep.ep_index - 1)}/{_cn(_tool_n)}件, "
+                             "一集完整交付一件工具; 结构见宪法 §3)。\n" + _hook_extra)
         else:
             _hint_ep_type = ""
         _form_hints = (("判定式" in _secret or "判定法" in _secret,
@@ -942,8 +940,7 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                        ("标准卡" in _secret or "定义" in _secret, "秘籍讲法=替换式: 明说「把旧标准X换成新标准Y」, 给一个前后对比例。"),
                        ("行动册" in _secret or "工具" in _secret, "秘籍讲法=装订式: 按序号串起每件工具, 每件一句怎么用。"))
         _fh = next((h for k, h in _form_hints if k), "")
-        _hint_secret = (f"本集秘籍 : {_secret}\n{_fh}\n"
-                        "本集核心交付物就是它 — 书料论证为它铺垫, 收尾口诀/微行动围绕它。\n") if _secret else ""
+        _hint_secret = f"本集秘籍 : {_secret}\n{_fh}\n" if _secret else ""
     else:
         _hint_plain = ("7. 书中专业概念 (本书的概念/机制名) 口播必须翻译成大白话，"
                        "用宝妈/婚姻/亲子/职场的生活例子解释（“你说得好”不如“你一听就懂”），不裸甩专业术语。\n")
@@ -962,6 +959,8 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
     _wb_lo, _wb_hi, _wb_hlo, _wb_hhi = word_band(_dur)
     _cap_chars = int(_dur * SPEECH_RATE)
     _char_lo, _char_hi = _wb_lo, min(_cap_chars, _wb_hi)
+    _n_labels = len(labels)                 # 1126: 工具集 7 段 (含锚段), 头尾 6 段 — 旧文案写死「6 个」
+    _n_eps = len(book.episodes) or 6        # (_total_eps 只在老谭分支里定义, 共用段此处自算)
     sys_p = (
         base
         + "\n\n【本集附加指令 · 优先级高于模板】\n"
@@ -969,29 +968,41 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
         + f"2. 六段弹性标签（逐字保留，作为段落标题）：\n{label_table}\n"
         + (f"1b. 本集核心问题（痛点锚 — 痛点共鸣段对它开刀, 钩子与结尾困境同源）: "
            f"{str(_rm.get('核心问题') or '')}\n" if _rm.get('核心问题') else "")
-        + "   【】括号是标签专用符号：除上述 6 个标签行外，正文任何位置禁止使用【】"
+        + f"   【】括号是标签专用符号：除上述 {_n_labels} 个标签行外，正文任何位置禁止使用【】"
           "（含引用/强调/批注/小标题）——需要强调时用引号或破折号。\n"
         + f"3. 各段参考字数（{SPEECH_RATE} 字/秒）：{char_hints}。\n"
-        + f"4. 字数基线（硬校验, 按目标时长 {_dur:.0f}s 换算, 覆盖模板基线数字）："
-          f"全文正文严格≤{_char_hi}字、推荐{_char_lo}-{_char_hi}字，宁短勿超。\n"
-        + "5. 必须输出全部 6 个标签行，末段终点≈目标时长±10%；**语义段落之间空一行**"
-          "（空行=段界 — 音频断包/段落气口/分镜切场全按它切, 标签行下每个独立语义单元"
-          "自成一段, 禁整节连排不空行; 单换行=同段内的句行）。\n"
-        + "6. 约束：书中论证与案例≥60%（书为主体，与模板一致），场景/类比/解读等迁移≤40%；观点须可追溯来源，"
-          "严禁编造书中不存在的观点；中性表述，禁“你一定/你必须/相信我/震惊/颠覆”；"
-          "3处以上日常场景化举例；第1集无回顾（该段写痛点共鸣+引入书籍），"
-          f"第{_total_eps}集收尾无预告（写系列完结语）；金句无逐字出处只转述不挂引号。"
-          "**数字形态按语义直写**（系统零转换, 字幕直出稿原文）：真数量/序数/百分比用阿拉伯"
-          "（3年前、第5条、10%、1984年、12个月）；不定冠词的“一”用中文（这一集、一本、"
-          "一个、一天、再来一次）。合成读音由系统转换, 你只管语义形态。"
-          "不要加身份段/结尾落款（系统后处理注入）；全稿禁止任何位置出现"
-          + _self_ban + "——自我介绍由系统注入, 创作层只写内容本身。\n"
+        # 1126 宪法单源化: 老谭线以下只留本集数据 (规则本体在 config/laotan-book.txt, 此前这里手抄
+        # 第二份与模板打架); 静读书线字符串原样不动 (隔离铁链)
+        + ((f"4. 字数基线（硬校验, 按目标时长 {_dur:.0f}s 换算）："
+            f"全文正文严格≤{_char_hi}字、推荐{_char_lo}-{_char_hi}字，宁短勿超。\n"
+            f"5. 必须输出全部 {_n_labels} 个标签行，末段终点≈目标时长±10%。\n"
+            "6. 其余规则以宪法为准 (§1 发布红线 / §3 结构件序 / §5 交稿自检)。本集集型: "
+            f"第{ep.ep_index}集"
+            + (" (首集, 无回顾段)" if ep.ep_index == 1 else
+               " (收官集, 无下集预告)" if ep.ep_index >= _n_eps else "")
+            + f"; 全套共 {_n_eps} 集。\n") if _is_laotan else
+           (f"4. 字数基线（硬校验, 按目标时长 {_dur:.0f}s 换算, 覆盖模板基线数字）："
+            f"全文正文严格≤{_char_hi}字、推荐{_char_lo}-{_char_hi}字，宁短勿超。\n"
+            + f"5. 必须输出全部 {_n_labels} 个标签行，末段终点≈目标时长±10%；**语义段落之间空一行**"
+            "（空行=段界 — 音频断包/段落气口/分镜切场全按它切, 标签行下每个独立语义单元"
+            "自成一段, 禁整节连排不空行; 单换行=同段内的句行）。\n"
+            + "6. 约束：书中论证与案例≥60%（书为主体，与模板一致），场景/类比/解读等迁移≤40%；观点须可追溯来源，"
+            "严禁编造书中不存在的观点；中性表述，禁“你一定/你必须/相信我/震惊/颠覆”；"
+            "3处以上日常场景化举例；第1集无回顾（该段写痛点共鸣+引入书籍），"
+            f"第{_n_eps}集收尾无预告（写系列完结语）；金句无逐字出处只转述不挂引号。"
+            "**数字形态按语义直写**（系统零转换, 字幕直出稿原文）：真数量/序数/百分比用阿拉伯"
+            "（3年前、第5条、10%、1984年、12个月）；不定冠词的“一”用中文（这一集、一本、"
+            "一个、一天、再来一次）。合成读音由系统转换, 你只管语义形态。"
+            "不要加身份段/结尾落款（系统后处理注入）；全稿禁止任何位置出现"
+            + _self_ban + "——自我介绍由系统注入, 创作层只写内容本身。\n"))
         + _hint_plain
         + _hint_hook
         + _hint_views + _hint_ep_type + _hint_secret
-        + "9. 规避治疗承诺词：禁'疗愈/治疗/治愈/心理诊疗'，统一'觉察/梳理/看见/练习'；"
-          "禁绝对化（最/唯一/顶级/天花板）、迷信（好运/辟邪/转运）、金融（赚钱/暴富/稳赚不赔）、引流（微信/私信我/完整版在xx）。\n"
-        + "10. 正文末尾另起一段附严格 JSON 块 {\"coverage\":[str]} 列本集知识点"
+        + ("" if _is_laotan else
+           "9. 规避治疗承诺词：禁'疗愈/治疗/治愈/心理诊疗'，统一'觉察/梳理/看见/练习'；"
+           "禁绝对化（最/唯一/顶级/天花板）、迷信（好运/辟邪/转运）、金融（赚钱/暴富/稳赚不赔）、引流（微信/私信我/完整版在xx）。\n")
+        + str(10 if not _is_laotan else 7)       # 老谭线第 7/8/9 条规则已入宪法, 序号顺延
+        + ". 正文末尾另起一段附严格 JSON 块 {\"coverage\":[str]} 列本集知识点"
           "（不计入字数），该块之后禁止再输出任何文字。\n"
     )
     # Gate B (2026-08-19): 书线合规红线注入 — 配置驱动, 规则集升版自动生效
@@ -1045,7 +1056,9 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
     # 0912 合并 (用户令): 删此处二次注入 — 模板加载器 (_load_prompt_template) 已统一注入,
     # 双注实锤 (02_sys 留档红线块 ×2), 纯 token 浪费。
     # 2026-08-23: 口播稿质量标准 — 系统性防 5 类硬伤 + 口语化示范 (用户验收迭代 v2)
-    sys_p += (
+    # 1126 宪法单源化: 老谭线这十条已并入 config/laotan-book.txt (§3.1/§3.5/§4.1/§4.5/§4.6),
+    # 不再二次注入; 静读书模板 (jingshu-book.txt) 无对应条目, 原样保留
+    _quality_block = (
         "\n【口播稿质量标准 · 成片前硬性自查】\n"
         "1. 口语化: 像真人聊天, 禁书面腔/AI腔. 手法 (按本集内容现造, 禁照抄示例):\n"
         "   · 心理概括 → 脑内原声 (\"从不敢说不\"→那个\"不\"字反反复复没说出口式)\n"
@@ -1067,6 +1080,8 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
         "10. 量词与列举物严格对应: 说\"三个字\"后面必须真是三个单字; 列的是词组就说\"三个词\";\n"
         "    \"写三个字\"然后列\"广告主/用户/补贴\"=错配. 列举完回读一遍核对.\n"
     )
+    if not _is_laotan:
+        sys_p += _quality_block
     # 2026-08-25: 女性目标人群语感法则 (用户对第2集逐句验收提炼) — 教判断标准, 不是词表:
     # 同一个意思换表达, 观众感受完全不同; 表达可变, 法则不变.
     # 0912 删② (用户令): 女性语感按线分流 — 静读书 (女性受众) 专属, 老谭线 (男性为主) 剥离
@@ -1250,6 +1265,11 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                     _seen_names.add(_n)
                     _cases.append(_c)
         if _cases:
+            # 1126: 老谭线的收口句按集号轮换 (附加指令注入「本集收口句」, 见 _closing_line);
+            # 静读书线无此注入, 保留原固定句式说明
+            _closing_ref = ("收口句用附加指令给的「本集收口句」, 全篇仅此一句" if _is_laotan else
+                            "收口句式='这个动作印证了书中观点', 同款全篇≤1次, 其余换说法")
+
             def _cscore(c: dict) -> int:
                 blob = c["name"] + "、".join(str(t) for t in (c.get("concepts") or []))
                 s = sum(5 for t in (c.get("concepts") or []) if str(t) and str(t) in _kw)
@@ -1269,8 +1289,7 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                                       "主案例只准国民级; 每案必答 为什么起效/什么时候失效, "
                                       "边界字段是预埋答案; 库外案例=提名制待审; "
                                       "大厂案例口径三则: ①只述管理动作禁评企业好坏 "
-                                      "(收口句式='这个动作印证了书中观点', 同款全篇≤1次"
-                                      "其余换说法) "
+                                      f"({_closing_ref}) "
                                       "②引入句必带限定词 公开报道/当年对外披露/早期 "
                                       "③只用2020年前大量公开报道事件, 2021+一律不收)】\n"
                                       + "\n".join(_lines) + "\n")
@@ -1294,8 +1313,8 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                                       "(2021+事件一律不收 — 北斗星第8条); "
                                       "引入大厂案例的句子必带限定词 — 公开报道、当年对外披露、早期 "
                                       "(例: '公开报道、当年对外披露，海尔1985年当众砸了76台冰箱'); "
-                                      "只描述管理动作、禁评企业伟大/失败, 收口句式='这个动作印证了书中观点'"
-                                      "(同款全篇≤1次, 其余换说法: 这正是书里说的/作者在书里举的那个例子)。\n")
+                                      "只描述管理动作、禁评企业伟大/失败, "
+                                      + _closing_ref + "。\n")
         _q_p = _l0d(book.book_title) / "sections" / "可引用原句.txt"
         if _q_p.exists():
             _ql = [l.strip().strip('"“”') for l in _q_p.read_text(encoding="utf-8").splitlines()
@@ -1531,6 +1550,7 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                f"取一句悬念最多)】\n{_ref_tail}\n" if _ref_tail else ""))
     # 0926 论证骨架层 (用户令"加" — 系统稿与我手写稿差一截的根因: 缺"先想清楚"步):
     # 成稿前一次小 LLM 调用出本集论证设计, 成稿严格按骨架填肉 (动画线两级化同哲学)
+    _sk_kept = ""     # 1126: 采纳的骨架 — 落库 roadmap_json._skeleton (手改稿时校验可取) + 留档 03b
     if _is_tool_ep:
         try:
             _SKELETON_SYS = (
@@ -1540,7 +1560,10 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                 "2. 主案例: 是谁、承担什么教学角色; 为什么起效(因果链两三步)、什么时候失效;\n"
                 "3. 反面/格局案例: 是谁、证什么边界(前提不满足时的死法);\n"
                 "4. 原书锚: 从素材原句里选1-2句, 指向陈述怎么写(用书的论点把案例收拢);\n"
-                "5. 三步骨架: 每步教什么(是什么+怎么操作/判定条件/话术模板), 每步一句教学目标;\n"
+                # 1126 裁决 (拆解三步三种规定打架 → 骨架 > 总纲拆解三步 > 通用形状): 步骤名照总纲,
+                # 只有判定类秘籍才套 是什么/判定/话术 — 旧版一刀切, 清单/三条线类秘籍被硬掰
+                "5. 三步骨架: 每步教什么、每步一句教学目标; 步骤名照【拆解三步】的叫法 (拆解一/二/三各一步); "
+                "判定类秘籍可按 是什么+怎么操作/判定条件/话术模板 分步, 其余形态按秘籍自己的走法分步;\n"
                 "6. 个人锚: 人设的哪个实战场景配哪一步。\n"
                 "铁律: 案例从素材的案例库匹配项里选(中国品牌优先, 主案例只准国民级), "
                 "禁发明素材外案例; 每集至少 1 条案例落进拆解一/二/三 (贴合度选位, 1019 用户令①); "
@@ -1548,21 +1571,21 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                 "大厂案例口径三则: 只述管理动作禁评企业好坏、引入句带限定词"
                 "(公开报道/当年对外披露/早期)、只用2020年前大量公开报道事件 (2021+一律不收, 北斗星第8条); "
                 "直接输出骨架, 不写口播。")
+            _steps_txt = (" / ".join(f"第{'一二三'[i]}步·{s}" for i, s in enumerate(_steps))
+                          if isinstance(_steps, list) and len(_steps) == 3 else "(总纲未给, 按秘籍形态分)")
             _sk = _llm().chat(
                 _SKELETON_SYS,
                 f"【本集主题】{(_rm.get('主题') or '')}\n【概念】{('、'.join(str(k) for k in (_rm.get('概念') or [])))}\n"
-                f"【工具名】{(_rm.get('工具名') or '')}\n【素材(金句/案例库/原句)】\n{unit_quotes_cases[-3500:]}",
+                f"【工具名】{(_rm.get('工具名') or '')}\n【拆解三步】{_steps_txt}\n"
+                f"【素材(金句/案例库/原句)】\n{unit_quotes_cases[-3500:]}",
                 model="pro", temperature=0.4, tag="epgen:skeleton")
             _sk = (str(_sk or "")).strip()
             if 200 <= len(_sk) <= 1500:
                 unit_quotes_cases = ("\n【本集论证骨架 (先想清楚再写 — 成稿严格按此填肉: "
                                      "案例与锚句禁现场更换, 每步教学目标禁偏移)】\n" + _sk + "\n"
                                      + unit_quotes_cases)
+                _sk_kept = _sk      # 1126: 落库 roadmap_json._skeleton + 留档 03b (见下方生成留档块)
                 logger.info("[book] ep%d 论证骨架 ✓ (%d字)", ep.ep_index, len(_sk))
-                try:
-                    (_gen_dir / "03b_skeleton.txt").write_text(_sk, encoding="utf-8")
-                except Exception:
-                    pass
             else:
                 logger.warning("[book] ep%d 论证骨架长度异常 (%d字), 降级直出", ep.ep_index, len(_sk))
         except Exception as _exc_sk:  # noqa: BLE001 — 骨架失败不阻断, 降级直出
@@ -1639,6 +1662,9 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
         (_gen_dir / "01_fd_draft.txt").write_text(_fd_out or "(未跑/跳过)", encoding="utf-8")
         (_gen_dir / "02_sys.txt").write_text(sys_p, encoding="utf-8")
         (_gen_dir / "03_user.txt").write_text(user_p, encoding="utf-8")
+        # 1126: 骨架留档 — 旧版在 _gen_dir 赋值之前写 (UnboundLocalError 被吞, 249 次生成零存档)
+        if _sk_kept:
+            (_gen_dir / "03b_skeleton.txt").write_text(_sk_kept, encoding="utf-8")
         # 0913 料包台账 (feed_registry): 每包实喂字数落盘, 反查零人肉
         try:
             import json as _json
@@ -2358,6 +2384,17 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                     pass
         except Exception as _exc13:  # noqa: BLE001
             logger.warning("[book] ep%d 终局压缩异常: %s", ep.ep_index, _exc13)
+        # 1126: 终局压缩是 LLM 改稿, 可能把已替换的限流词/黑话带回来 — 而它跑在出口四闸之后,
+        # 旧序不复检 (探查实锤的顺序漏洞)。四闸幂等, 在它之后再过一遍; 未压缩/未采纳 = 空转。
+        _out_rg = out
+        _out_rg, _rg_hits = _sub_text(_out_rg)
+        _out_rg, _rg_lt = listen_substitute(_out_rg)
+        _out_rg, _rg_nn = series_noun_substitute(_out_rg, _series_word)
+        _out_rg, _rg_jg = jargon_substitute(_out_rg)
+        if _out_rg != out:
+            logger.info("[book] ep%d 终局压缩后出口闸复跑 ✓ 命中: %s", ep.ep_index,
+                        "/".join(_rg_hits + _rg_lt + _rg_jg)[:80] or f"系列名词×{_rg_nn}")
+            out = _out_rg
 
     # 三项自检 (记录, 不阻塞)
     checks: dict[str, Any] = {}
@@ -2367,13 +2404,19 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
     # 工具集加 brand), validate_script 调用 11→5
     # 1018 C4b (R5): include 补 opening (樊登逐字+ep1开场秩序) — 旧终检不含开局类
     # 检查, 人闸问题单漏报 (ep1 终稿实犯"fd段被改写"但 _issues 不显示)。
+    # 1126: include 补 constitution (宪法四查, 提示级) — 宪法里标「硬闸」却无人查的
+    # 书名落位/段欠写/步数对账/预告问句 ep3 全漏实锤; 只进终检与人闸, 不进各 pass 验收
+    _n_all = len(book.episodes) or 6          # _total_eps 只在老谭分支里定义, 这里自算
+    _finale_flag = _n_all > 1 and ep.ep_index >= _n_all
     _fin = passes_mod.snapshot(
         out, target=ep.target_duration_sec, book_title=book.book_title, require_cta=_req_cta,
         series_word=_series_word or "",
         ep_index=ep.ep_index, flow_check=_is_tool_ep, figure=_figure,
         verbatim_paras=_fd_open_paras, hook_ref=_hook_ref,
         concepts=[str(c) for c in (_rm.get("概念") or [])],
-        include=("validate", "flow", "fig", "opening", "hook", "concepts") + (("brand",) if _is_tool_ep else ()))
+        is_finale=_finale_flag,
+        include=("validate", "flow", "fig", "opening", "hook", "concepts", "constitution")
+        + (("brand",) if _is_tool_ep else ()))
     issues = passes_mod.snap_issues(_fin)
     # 1019 排重令③: 案例跨集重复兜底闸 — 喂料层已剔已用, 此处拦拐棍层 [:3000] 直喂
     # 与 LLM 自选漏网 (ep7 看着覆盖清单仍复用梅斯特遗嘱实锤); 工具集(阻断)/头尾集(提示)
@@ -2392,6 +2435,9 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
     issues += _coverage_dup_issues(book, ep)
     # 1103 T2: 预告复读闸 (提示级) — 与双排重同位, 修稿复检同规
     issues += _teaser_repeat_issues(book, ep, out)
+    # 1126 宪法配套跨集两查 (提示级): 回顾咬合 / 跨集同句
+    issues += _recap_stitch_issues(book, ep, out)
+    issues += _sibling_echo_issues(book, ep, out)
     ok = not issues
     # 1019 清账: 删 theme_in_script/links_prev 死检查 — 总纲"主题"字段实为集标题,
     # 标题前8字逐字进稿恒 false (7集14项全 false 实锤), 人闸自检 tooltip 纯噪音;
@@ -2419,7 +2465,9 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
     ep.status = "draft"
     ep.script_generated_at = _now()  # 成稿时间 (0912): 测试期分辨各集版本
     # 0912: 新稿基于当前总纲 → 清 stale 标记 (rerun-outline 时打的旧总纲稿警示)
-    _rm_out = {k: v for k, v in (ep.roadmap_json or {}).items() if k != "_stale_outline"}
+    _rm_out = {k: v for k, v in (ep.roadmap_json or {}).items() if k not in ("_stale_outline", "_skeleton")}
+    if _sk_kept:
+        _rm_out["_skeleton"] = _sk_kept   # 1126: 骨架落库 (下划线键不进喂料; 人闸回看/手改稿校验可取)
     ep.roadmap_json = {**_rm_out, "_checks": checks, "_issues": issues if not ok else []}
     try:
         (_gen_dir / "07_final.txt").write_text(out, encoding="utf-8")
@@ -2536,9 +2584,10 @@ def rerun_cascade(db: Session, book: BookProject, ep_index: int) -> BookProject:
             e.director_job_id = None
             e.bs1_pages_json = None
             rm = dict(e.roadmap_json or {})
-            if "_issues" in rm or "_checks" in rm:
+            if "_issues" in rm or "_checks" in rm or "_skeleton" in rm:
                 rm.pop("_issues", None)
                 rm.pop("_checks", None)
+                rm.pop("_skeleton", None)     # 1126: 骨架随稿作废 (下一版重生成)
                 e.roadmap_json = rm
     book.status = "writing"
     db.commit()

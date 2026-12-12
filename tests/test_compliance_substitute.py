@@ -98,3 +98,41 @@ def test_series_noun_substitute_swap_and_generic_kept():
     # 无钦定 → 不动
     out2, n2 = series_noun_substitute("五步转型讲透了。", None)
     assert out2 == "五步转型讲透了。" and n2 == 0
+
+
+# ── 1126 搭配护全: 单字万金油不得改坏成语/俗语/口语夸张 (ep2「伪独立的离世法」/ ep3
+#    「向离世而生」「瞬间爆裂」三处实锤; 平台公约无逐词清单且建议「文字正确使用」) ──
+
+def test_idiom_and_slang_collocations_not_mangled():
+    out, _ = substitute_text("下一集做一件向死而生的事；这就是伪独立的死法；你瞬间爆炸？")
+    assert "把终点当起点" in out and "伪独立的下场" in out and "瞬间炸毛" in out
+    assert "离世" not in out and "爆裂" not in out          # 成语位不再被单字万金油吃掉
+
+
+def test_business_collocations_get_natural_synonyms():
+    out, _ = substitute_text("僵尸企业陷进死循环，方案被枪毙，信息爆炸的时代谁能起死回生。")
+    assert out == "空壳企业陷进怪圈，方案被否决，信息泛滥的时代谁能绝处逢生。"
+
+
+def test_colloquial_intensifier_fallback_before_generic():
+    """程度词+死+了/我了/你: 表内未列项走兜底换「坏」; 本义「X死了」不受影响。"""
+    out, _ = substitute_text("醉死了，饿死我了，气死我了，卡死了。")
+    assert out == "醉坏了，饿坏我了，气坏我了，卡住了。"
+    out2, hits2 = substitute_text("他死了。老人死了以后，尸体才被发现。")
+    assert out2 == "他离世了。老人离世了以后，遗体才被发现。" and "坏了" not in out2
+    assert "死了" in hits2
+
+
+def test_protect_whole_words_survive_single_char_gate():
+    src = "这家公司的造血能力、血本无归的教训、单枪匹马的创始人、唇枪舌战的辩论、呕心沥血。"
+    out, hits = substitute_text(src)
+    assert out == src and hits == []
+
+
+def test_two_pass_order_keeps_existing_semantics():
+    """拆两趟后既有口径不变: 杀死 先于 杀, 死了 仍走离世了, 死在/死规矩/写死了 各配自然说法。"""
+    out, hits = substitute_text("他杀死了对手。")
+    assert out == "他遇害了对手。" and hits == ["杀死"]
+    out2, hits2 = substitute_text("方案假死了，系统一片死寂。")
+    assert "没响应了" in out2 and "一片寂静" in out2 and "离世" not in out2
+    assert "假死了" in hits2

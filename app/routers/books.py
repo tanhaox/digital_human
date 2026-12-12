@@ -118,14 +118,16 @@ def hook_variants(book_id: str, n: int, db: Session = Depends(get_db)):
     )
     from app.services.book_service.feed_registry import load_ban_list
     h = elastic_labels(ep.target_duration_sec)[0]
-    cap = int((h[1] - h[0]) * 4.8)
+    cap = int((h[1] - h[0]) * 5.2)     # 1126: 钩子段上限=秒数×5.2 (1018; 旧值 4.8 是作废语速)
     v_sys = (
-        "你是顶级短视频编导。只写钩子段 (第一个时间标签段的内容), 一次产出 3 版, 按 KPI 分化:\n"
+        "你是顶级短视频编导。只写钩子段 (第一个时间标签段的内容), 一次产出 3 版, 按 KPI 分化 "
+        "(钩子形态规则以 config/laotan-book.txt §3.2 为准 — 首句疑问式断言: 把路线图「黄金三秒钩子」的"
+        "断言头改成「为什么说，…？」开段即出):\n"
         "A收藏型 — 判定动作/口诀前置, 让人想截屏 (工具感最强);\n"
         "B评论型 — 职场共鸣争议钩, 让人忍不住站队说话 (从读者共鸣料取场景);\n"
-        "C共鸣型 — 单一人群场景深扎, 只对一类人说话 (从层级清单取一类)。\n"
+        "C共鸣型 — 只对 L1 一类人深扎 (以路线图与读者共鸣料里的目标读者为准), 禁多类人排比。\n"
         f"每版结构: 断言(狠话无弱化词)→锤连击(数字+结局双要素, 只许观众世界的数字)→"
-        f"认领收窄→悬念收口(断言式半截话, 禁猜谜问句)。每版 ≤{cap}字。\n"
+        f"认领收窄(只认领 L1 一个)→悬念收口(断言式半截话, 禁猜谜问句; 三版各不相同)。每版 ≤{cap}字。\n"
         "铁律: 钩子段零书世界 (书名/书里/书中/《作品名》全禁); 禁弱化词(可能/也许/大概/搞不好/说不定);"
         "数字锤离谱具体带参照物; 概念名最多一个。"
         + load_ban_list()
@@ -1470,6 +1472,8 @@ def edit_episode(book_id: str, n: int, body: EpisodeEdit, db: Session = Depends(
             from app.services.book_service import passes as _passes
             from app.services.book_service.episode_gen import (
                 _coverage_dup_issues,
+                _recap_stitch_issues,
+                _sibling_echo_issues,
                 _story_dup_issues,
                 _teaser_repeat_issues,
             )
@@ -1487,13 +1491,17 @@ def edit_episode(book_id: str, n: int, body: EpisodeEdit, db: Session = Depends(
                 figure=str((ep.roadmap_json or {}).get("贯穿人物") or ""),
                 hook_ref=_hook_ref,
                 concepts=[str(c) for c in ((ep.roadmap_json or {}).get("概念") or [])],
-                include=("validate", "flow", "fig", "hook", "concepts"))
+                is_finale=(_total > 1 and ep.ep_index >= _total),
+                include=("validate", "flow", "fig", "hook", "concepts", "constitution"))
             relint_issues = _passes.snap_issues(_snap)
             # 1019 排重令③: 修稿复检同规补排重闸 — 否则人改稿触发的问题单刷新会
             # 洗掉阻断标记, 确认闸被绕过 (复检视野不含生成时闸, 须重算)
             relint_issues += _story_dup_issues(ep.book, ep, ep.script_text or "")
             relint_issues += _coverage_dup_issues(ep.book, ep)
             relint_issues += _teaser_repeat_issues(ep.book, ep, ep.script_text or "")
+            # 1126 宪法配套跨集两查 (提示级): 本集或上一集改稿后, 回顾咬合/跨集同句现读现比
+            relint_issues += _recap_stitch_issues(ep.book, ep, ep.script_text or "")
+            relint_issues += _sibling_echo_issues(ep.book, ep, ep.script_text or "")
             _rm = dict(ep.roadmap_json or {})
             _rm["_issues"] = relint_issues if relint_issues else []
             _rm.setdefault("_checks", {})

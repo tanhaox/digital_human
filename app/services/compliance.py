@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,9 @@ _JARGON_SUBS: tuple[tuple[str, str], ...] = (
     ("微行动", "小事一件"),
     ("下集预告：", "下一集，"),
     ("下集预告:", "下一集，"),
+    # 1126: 受众两层规则的用语漏进台词 (ep3 新稿「本质同构」/ ep2 现稿「保护焦虑同构」实锤)
+    ("本质同构", "是一回事"),
+    ("机制同构", "是一个道理"),
 )
 
 
@@ -174,6 +178,12 @@ def check_text(text: str, categories: list[str] | None = None) -> list[str]:
 
 _subs_table_cache: dict | None = None
 
+# 1126 口语夸张兜底: 封闭类程度词 + 死 + (了/我了/你/他了/她了)。类外的「死」(他死了/
+# 老人死了/战死) 不匹配 — 本义仍走表内「死了→离世了」/单字万金油。
+_INTENS_RE = re.compile(
+    r"([累气笑吓饿烦困急愁冷热痛闷晕痒麻臭脏咸辣冻晒憋爽丑难贵吵挤堵卡忙湿烂醉撑呆"
+    r"爱恨美哭])死(了|我了|你|他了|她了)")
+
 
 def _subs_tables() -> tuple[dict, dict, dict, list]:
     """替换表四元组 (platform, phrase, single, protect) — compliance_common.json substitutes."""
@@ -192,9 +202,9 @@ def _subs_tables() -> tuple[dict, dict, dict, list]:
 def substitute_text(text: str) -> tuple[str, list[str]]:
     """字幕限流词主闸 (1019 用户令: LLM 比抖音松, 出口确定性替换是唯一安全边界).
 
-    三段式防误伤: protect 整词占位 → 平台/组合词按长度降序替换 (杀死 先于 杀) →
-    剩余孤立单字万金油替换 → 还原 protect。返回 (替换后文本, 命中词表)。
-    上游凭命中表记日志, 不阻断。
+    四步防误伤: protect 整词占位 → 组合词按长度降序替换 (杀死 先于 杀; ≥3 字具体搭配
+    → 口语夸张兜底 → ≤2 字通用搭配, 1126) → 剩余孤立单字万金油替换 → 还原 protect。
+    返回 (替换后文本, 命中词表)。上游凭命中表记日志, 不阻断。
     """
     if not text:
         return text, []
@@ -208,11 +218,27 @@ def substitute_text(text: str) -> tuple[str, list[str]]:
         if w in out:
             out = out.replace(w, f"{i}")
     # ② 长词优先 — 今日头条 先于 头条系残留, 杀死 先于 杀
-    for table in (platform, phrase):
-        for bad in sorted(table, key=len, reverse=True):
-            if bad in out:
-                hits.append(bad)
-                out = out.replace(bad, table[bad])
+    def _run(min_len: int, max_len: int) -> None:
+        nonlocal out
+        for table in (platform, phrase):
+            for bad in sorted((k for k in table if min_len <= len(k) <= max_len),
+                              key=len, reverse=True):
+                if bad in out:
+                    hits.append(bad)
+                    out = out.replace(bad, table[bad])
+
+    # 1126 拆两趟: ≥3 字的具体搭配 (累死了→累坏了 / 想死你了) 先走 → 口语夸张兜底 →
+    # ≤2 字的通用搭配 (死了→离世了) 最后 — 不拆则「醉死了」被通用「死了」先吃成「醉离世了」
+    _run(3, 99)
+    # ②b 口语夸张兜底: 「程度词+死+了/我了/你」逐项枚举追不完 (「气死我了」「醉死了」
+    # 实锤漏网→「气离世我了」)。只认封闭类程度词 — 本义「他死了/老人死了」的前一字
+    # 不在类内, 不受影响 (仍走下面通用「死了→离世了」)。表内已有自然说法的在上一趟
+    # 先吃掉, 这里只兜未列项, 统一换「坏」。
+    _new, _n_sub = _INTENS_RE.subn(r"\1坏\2", out)
+    if _n_sub:
+        hits.append("死")
+        out = _new
+    _run(1, 2)
     # ③ 孤立单字万金油 (protect 已占位, 剩余即真孤立 — 如 反杀/染血)
     for bad, good in single.items():
         if bad in out:

@@ -87,16 +87,21 @@ def snapshot(text: str, *, target: float, book_title: str, require_cta: bool = F
              ep_index: int = 0, flow_check: bool = False, figure: str = "",
              verbatim_paras: list[str] | None = None, hook_ref: str = "",
              series_word: str = "", concepts: list | None = None,
+             is_finale: bool = False,
              include: tuple[str, ...] = ("validate", "flow", "brand")) -> dict[str, list[str]]:
     """一次校验快照 (可组合部分)。pass 闸比对都吃快照, 禁各 pass 零散重调。
 
     include: validate=validate_script(含CTA)/flow=section_flow_issues/
              brand=中国品牌闸/fig=人物配额/opening=樊登逐字+ep1开场秩序/
              hook=黄金三秒钩子落位/concepts=概念覆盖闸(1103 S2 阻断级,
-             concepts 参数喂 roadmap 概念表) — 按 pass 语义取。
+             concepts 参数喂 roadmap 概念表)/constitution=宪法四查(1126 提示级,
+             只进终检与人闸 — 各 LLM pass 的验收快照不含它, 免得提示级问题触发重试) —
+             按 pass 语义取。
     verbatim_paras: 樊登开局逐字段 (ep1); hook_ref: 路线图黄金三秒钩子 (工具/收官集)。
+    is_finale: 收官集 (宪法四查的书名处数与预告问句对收官集豁免)。
     """
     from .creation_common import (_zh_brand_issues, concept_coverage_issues,
+                                  constitution_issues,
                                   ep1_opening_order_issues,
                                   fandeng_opening_issues, hook_position_issues,
                                   section_flow_issues, validate_script)
@@ -120,6 +125,9 @@ def snapshot(text: str, *, target: float, book_title: str, require_cta: bool = F
                            + list(ep1_opening_order_issues(text, book_title, _vp)))
     if "hook" in include:
         snap["hook"] = hook_position_issues(text, hook_ref)
+    if "constitution" in include:
+        snap["constitution"] = constitution_issues(text, book_title=book_title, target=target,
+                                                   ep_index=ep_index, is_finale=is_finale)
     return snap
 
 
