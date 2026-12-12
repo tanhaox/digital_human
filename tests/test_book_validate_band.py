@@ -166,8 +166,9 @@ _HOOK = "你的方案被毙掉，根本不是因为不专业，而是因为你�
 
 
 def test_hook_position_pass_when_leading():
-    """1018 三律后: 落位+疑问式+答案锚 三者齐才清零 (旧版只查落位)。"""
-    t = ("【0-28秒｜钩子】\n为什么说，你的方案被毙掉，根本不是因为不专业？\n"
+    """1212 病灶①后: 落位+答案锚 齐、开场断言直出 (问句/断言皆可, 禁「为什么说，」问壳) 才清零。
+    (旧 1018 版要求首句疑问式 — 该规则 1212 用户令作废, 问壳反成违规。)"""
+    t = ("【0-28秒｜钩子】\n你的方案被毙掉，根本不是因为不专业？\n"
          "这集把答案拆成三个判定刻度。\n" + "字" * 120
          + "\n【28-56秒｜回顾+引入】\n回顾。你是第几年看破的？\n")
     assert hook_position_issues(t, _HOOK) == []
@@ -269,24 +270,30 @@ def test_table_gate_excludes_common_words():
 
 # ── 1018 钩子结构三律: 首句疑问式 + 30s 答案锚 (ep2 旧稿留存跑80%实锤) ──
 
-def test_hook_first_line_must_be_question():
-    t = ("【0-28秒｜钩子】\n把自己活成百科全书的顾问，是客户最先淘汰的人。\n" + "字" * 140
-         + "\n【28-56秒｜回顾+引入】\n这集把答案拆成三个判定刻度。你是第几年看破的？\n")
-    issues = hook_position_issues(t, "把自己活成百科全书的顾问，是客户最先淘汰的人。")
-    assert any("钩子首句非疑问式" in i for i in issues)
+def test_hook_shell_flagged_and_assertion_legal():
+    """1212 病灶①: 「为什么说，」统一问壳=房式腔中镖; 断言直出合法 (旧「首句非疑问式」检查作废)。"""
+    shell = ("【0-28秒｜钩子】\n为什么说，把自己活成百科全书的顾问，是客户最先淘汰的人？\n" + "字" * 140
+             + "\n【28-56秒｜回顾+引入】\n这集把答案拆成三个判定刻度。你是第几年看破的？\n")
+    issues = hook_position_issues(shell, "把自己活成百科全书的顾问，是客户最先淘汰的人。")
+    assert any("钩子问壳" in i for i in issues)
     assert not any("30秒无答案锚" in i for i in issues)
+    plain = ("【0-28秒｜钩子】\n把自己活成百科全书的顾问，是客户最先淘汰的人。\n" + "字" * 140
+             + "\n【28-56秒｜回顾+引入】\n这集把答案拆成三个判定刻度。你是第几年看破的？\n")
+    issues2 = hook_position_issues(plain, "把自己活成百科全书的顾问，是客户最先淘汰的人。")
+    assert not any(("钩子问壳" in i or "钩子首句非疑问式" in i) for i in issues2)
+    assert not any("30秒无答案锚" in i for i in issues2)
 
 
 def test_hook_answer_anchor_missing_flagged():
-    t = ("【0-28秒｜钩子】\n为什么说，把自己活成百科全书的顾问，是客户最先淘汰的人？\n" + "字" * 140
+    t = ("【0-28秒｜钩子】\n把自己活成百科全书的顾问，是客户最先淘汰的人，为什么？\n" + "字" * 140
          + "\n【28-56秒｜回顾+引入】\n上集我们问了个问题。方向有了。\n")
     issues = hook_position_issues(t, "把自己活成百科全书的顾问，是客户最先淘汰的人。")
     assert any("30秒无答案锚" in i for i in issues)
-    assert not any("钩子首句非疑问式" in i for i in issues)
+    assert not any("钩子问壳" in i or "钩子首句非疑问式" in i for i in issues)
 
 
 def test_hook_question_form_with_anchor_clean():
-    t = ("【0-28秒｜钩子】\n为什么说，把自己活成百科全书的顾问，是客户最先淘汰的人？\n"
+    t = ("【0-28秒｜钩子】\n把自己活成百科全书的顾问，为什么是客户最先淘汰的人？\n"
          "这集把答案拆成三个判定刻度。\n" + "字" * 120
          + "\n【28-56秒｜回顾+引入】\n方向有了，你是第几年看破的？\n")
     assert hook_position_issues(t, "把自己活成百科全书的顾问，是客户最先淘汰的人。") == []

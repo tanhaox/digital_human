@@ -601,11 +601,16 @@ def _hook_cta_echo_issues(book: BookProject, ep: Episode, text: str) -> list[str
     0.50/0.57, 次高 0.29 = 「这集给你X」宪法句模, 两侧余量足)。
     转发闸: 比全部兄弟集收尾段 转给/转发 行, bigram J ≥0.5 (病灶簇 0.55~0.74, 合法
     变体 ≤0.43)。收藏句「下次X前翻出来」是宪法规定的场景理由句模, 不入闸。
+    1212 病灶①增查: 开场同模 — 相邻集钩子首句用同一问壳/设问套路 (你有没有/有没有
+    想过/是不是也); 「为什么说/所以说」已由 hook_position_issues 单稿问壳闸禁绝,
+    此处管的是换壳复用 (拆东墙补西墙式: 问壳换了但相邻集仍同款)。
     """
     out: list[str] = []
     if not text:
         return out
     from .creation_common import _INJECTED_LINES, _content_bigrams, _label_segments
+
+    _OPEN_MOLDS = ("你有没有", "有没有想过", "是不是也")
 
     def _lns(body: str) -> list[str]:
         return [ln.strip() for ln in body.split("\n")
@@ -632,6 +637,20 @@ def _hook_cta_echo_issues(book: BookProject, ep: Episode, text: str) -> list[str
         if hits:
             out.append("钩子痛点同模: " + "；".join(hits[:2]) +
                        " — 相邻集禁开同一个痛点 (连刷=复读, 按本集题材另起)")
+        _my_open = next((m for m in _OPEN_MOLDS if mine and mine[0].startswith(m)), None)
+        if _my_open:
+            sib_eps = []
+            for e2 in book.episodes:
+                if abs(e2.ep_index - ep.ep_index) != 1 or not e2.script_text:
+                    continue
+                other_hook = next((body for _a, _b, name, body in _label_segments(e2.script_text)
+                                   if "钩子" in name), "")
+                other_lines = _lns(other_hook)
+                if other_lines and other_lines[0].startswith(_my_open):
+                    sib_eps.append(e2.ep_index)
+            if sib_eps:
+                out.append(f"钩子开头同模: 本集与第{'、'.join(map(str, sib_eps))}集钩子首句都用"
+                           f"「{_my_open}」开头 — 开场形态相邻集禁同款, 按本集题材现造")
     my_tail = next((body for _a, _b, name, body in segs if "总结" in name), "")
     if my_tail:
         mine2 = [ln for ln in _lns(my_tail) if re.search(r"转给|转发", ln)]
@@ -979,7 +998,8 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
         # 问句, 每集照抄) — 只给断言原文, 问句由宪法 §3.2 的形态现造; ep1 走六拍开局不注入 (与
         # 「开头3秒必用」打架, 校验器对 ep1 本就豁免)
         if _hook3 and _is_tool_ep:
-            _hook_extra += f"黄金三秒钩子 (路线图断言原文, 改疑问式开段): {_hook3}\n"
+            _hook_extra += (f"黄金三秒钩子 (路线图断言原文, 断言头直出开段, "
+                            f"禁「为什么说，」问壳): {_hook3}\n")
         if _stake:
             _hook_extra += f"本集赌注层级(开场结尾按此写): {_stake}\n"
         if _datanail:

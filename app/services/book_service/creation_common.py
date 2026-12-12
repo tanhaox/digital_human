@@ -941,6 +941,8 @@ def hook_position_issues(text: str, hook_ref: str) -> list[str]:
     钩子段 (首标签段) 前 150 字内 — 开段即出, 留存 3s 法则。ep1 豁免 (拼装式开局
     六拍+打字卡扛前 3 秒; ep1 旧实锤: 痛点钩子埋到 ~25s 处无人管)。
     1018 钩子结构三律 (用户令, ep2-6 适用): ①首句疑问式 ②30s 内答案锚。
+    1212 病灶①修订: 三律①作废 (「为什么说，」问壳 ep3-6 四连照抄=房式腔) —
+    断言头直出即可 (问句断言皆可, 落位由上面主查管), 禁统一问壳开头。
     """
     text = strip_pin_marks_for_scan(text)  # 1103 W5: 钉标记截断段切片防御
     h = _STRIP_RE.sub("", hook_ref or "")[:12]
@@ -955,11 +957,14 @@ def hook_position_issues(text: str, hook_ref: str) -> list[str]:
     if h not in head:
         issues.append(f"黄金三秒钩子未落位: 「{(hook_ref or '')[:18]}」未出现在钩子段前150字 — "
                       "钩子断言须开段即出 (留存3s法则, 北斗星tier-1)")
-    # ① 首句疑问式: 断言改设问 ("为什么说，X？"式) — 问句比陈述勾人往下听
+    # ① 1212 病灶①: 问壳禁令 (原「首句疑问式」检查作废) — 「为什么说，/所以说，」
+    #    套壳开头每集照抄 = 房式腔; 断言/问句皆可, 问壳本身零信息量
     _hk_first = next((l.strip() for l in seg.split("\n") if l.strip()), "")
-    if "？" not in _hk_first[:60]:
-        issues.append(f"钩子首句非疑问式: 「{_hk_first[:24]}」— 断言一律改设问 "
-                      "('为什么说，…？'式, 问句比陈述勾人往下听)")
+    _m_shell = re.match(r"^(为什么说|所以说)[，,]?", _hk_first)
+    if _m_shell:
+        issues.append(f"钩子问壳: 首句「{_hk_first[:24]}」用了统一问壳「{_m_shell.group(0)}」— "
+                      "ep3-6 四连照抄=房式腔; 断言头直出 (路线图钩子本就是断言体) "
+                      "或按本集题材现造开场")
     # ② 30s 答案锚: 只提问不给期待, 30秒处耐心耗尽必划走 — 钩子段+回顾段内须明说
     # 答案这集就给、给什么形态 (ep2 旧稿实锤: 答案 56s 后才来, 留存跑 80%)
     _m_rev = re.search(r"【\d+-\d+秒｜回顾\+引入】(.*?)(?=【|\Z)", text or "", flags=re.S)

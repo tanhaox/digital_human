@@ -343,3 +343,37 @@ def test_case_gate_flags_old_closing_formula_and_pool_is_clean():
     for line in _CLOSING_POOL:
         assert _zh_brand_case_issues("海尔砸了冰箱。" + line, BOOK) == [] or \
             not any("不评企业" in i for i in _zh_brand_case_issues("海尔砸了冰箱。" + line, BOOK))
+
+
+# ── ⑪ 钩子问壳禁令 (1212 病灶①): 「为什么说，」房式开头作废 ────────────────
+
+def _hook_seg_body(first_line: str) -> str:
+    return _script(s0=_seg_bare(0, first_line + "\n\n你不是脾气差，是把遥控器交给了别人。\n\n"
+                                          "这集给你一个开关，切断情绪自动驾驶。\n\n"))
+
+
+def test_hook_shell_opener_fires_but_assertion_passes():
+    from app.services.book_service.creation_common import hook_position_issues
+    ref = "老板骂你一句，你整天心情糟糕；伴侣一个眼神，你瞬间爆炸"
+    shell = _hook_seg_body("为什么说，老板骂你一句，你整天心情糟糕？")
+    assert any(i.startswith("钩子问壳") for i in hook_position_issues(shell, ref))
+    # 断言直出 (无论问句断言) 都合法 — 原「首句疑问式」检查已废
+    assertive = _hook_seg_body("老板骂你一句，你整天心情糟糕。不是你脾气差。")
+    assert not any(i.startswith(("钩子问壳", "钩子首句")) for i in hook_position_issues(assertive, ref))
+    question = _hook_seg_body("老板骂你一句，你整天心情糟糕吗？不是你脾气差。")
+    assert not any(i.startswith(("钩子问壳", "钩子首句")) for i in hook_position_issues(question, ref))
+    # 所以说 同壳同禁; 裸「为什么」是自然口语, 不禁
+    assert any(i.startswith("钩子问壳") for i in hook_position_issues(_hook_seg_body("所以说，老板骂你一句就崩？"), ref))
+    assert not any(i.startswith("钩子问壳") for i in hook_position_issues(_hook_seg_body("为什么老板骂一句你就崩？"), ref))
+
+
+def test_hook_open_mold_cross_episode_check():
+    cur = _script(s0=_seg_bare(0, "你有没有过这种时刻：方案改到第十版，你连字体都不会调了？\n\n这集给你一张过滤网。\n\n"))
+    prev_same = _script(s0=_seg_bare(0, "你有没有发现：越是熟练的人，越容易被小事绊倒？\n\n这集给你一个暂停键。\n\n"))
+    prev_diff = _script(s0=_seg_bare(0, "老板骂你一句，你整天心情糟糕。不是你脾气差。\n\n这集给你一个开关。\n\n"))
+    book = _book_with_roadmap({3: (prev_diff, {}), 4: (prev_same, {}), 5: (cur, {})})
+    iss = _hook_cta_echo_issues(book, book.episodes[2], cur)
+    assert any(i.startswith("钩子开头同模") and "第4集" in i for i in iss), iss
+    book_ok = _book_with_roadmap({4: (prev_diff, {}), 5: (cur, {})})
+    assert not any(i.startswith("钩子开头同模") for i in
+                   _hook_cta_echo_issues(book_ok, book_ok.episodes[1], cur))
