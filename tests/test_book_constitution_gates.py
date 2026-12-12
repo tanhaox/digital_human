@@ -307,3 +307,39 @@ def test_snapshot_scene_is_opt_in_and_advisory():
                                      include=("validate", "flow"))
     snap = P.snapshot(text, target=300, book_title=BOOK, ep_index=5, include=("scene",))
     assert snap["scene"] and all("(阻断)" not in i for i in snap["scene"])
+
+
+# ── ⑩ 口径三则口播化 (1212 病灶⑤): 护身符腔 + 收口旧句式 ─────────────────
+
+def test_case_gate_spoken_qualifiers_pass_paper_opener_fires():
+    from app.services.book_service.creation_common import _zh_brand_case_issues
+    # 口播化限定词全部过闸 (含 1212 扩表: 报道/新闻/书里)
+    for line in ("这事当年媒体就报过，海尔1985年当众砸了76台冰箱，推行变革从不留情面。",
+                 "海底捞早期有个规矩，员工收入直接跟顾客满意度挂钩，属于内部制度打法。",
+                 "媒体当年报道过，海尔把问题冰箱当众砸掉，宣布转型。",
+                 "书里写了华为当年提出聚焦主航道，实行资源战略级聚焦。",
+                 "财报里披露过蒙牛跟经销商建利益共同体的做法，属于组织战略。"):
+        iss = [i for i in _zh_brand_case_issues(line, BOOK) if "限定词" in i or "护身符" in i]
+        assert iss == [], (line, iss)
+    # 论文腔整句开头中镖 (ep2/ep5 实锤原句)
+    paper = _zh_brand_case_issues("公开报道显示，华为当年提出聚焦主航道，把资源做战略级聚焦。", BOOK)
+    assert any(i.startswith("护身符腔") for i in paper), paper
+    paper2 = _zh_brand_case_issues("公开报道、当年对外披露，海尔1985年当众砸了76台缺陷冰箱。", BOOK)
+    assert any(i.startswith("护身符腔") for i in paper2), paper2
+    # 口播化改写后即消
+    fixed = _zh_brand_case_issues("这事当年媒体就报过——华为提出聚焦主航道，把资源做战略级聚焦。", BOOK)
+    assert not any(i.startswith("护身符腔") for i in fixed), fixed
+
+
+def test_case_gate_flags_old_closing_formula_and_pool_is_clean():
+    from app.services.book_service.creation_common import _zh_brand_case_issues
+    old = _zh_brand_case_issues("这个动作印证了书中观点：先存后取，账户才能运转。", BOOK)
+    assert any(i.startswith("收口旧句式") for i in old), old
+    from app.services.book_service.episode_gen import _CLOSING_POOL
+    assert len(set(_CLOSING_POOL)) == len(_CLOSING_POOL) == 5
+    for line in _CLOSING_POOL:
+        assert "印证" not in line and "注脚" not in line, line
+    # 池句各自不带品牌判词 (口径①: 只收口不评企业)
+    for line in _CLOSING_POOL:
+        assert _zh_brand_case_issues("海尔砸了冰箱。" + line, BOOK) == [] or \
+            not any("不评企业" in i for i in _zh_brand_case_issues("海尔砸了冰箱。" + line, BOOK))
