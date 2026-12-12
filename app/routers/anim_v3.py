@@ -131,7 +131,10 @@ def v3_start(book_id: str, ep: int, phase: str, body: PhaseStartBody | None = No
         book_id, book_title = anim_service.resolve_ep(book_id, ep)
     except anim_service.AnimNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-    _line_gate(book_title, ep)
+    # 1212 死锁修: 稿件改后 ① 分诊必须能重跑 — run_phase 层本就豁免 triage
+    # (v3_pipeline.run_phase), 路由层漏豁免 → 指纹旧时 ① 的启动 POST 自身 409,
+    # 用户永远回不去 ① (高效能 ep4 重生成实锤)。仅 v3_triage 豁免 stale 查, ②-⑧ 照拒。
+    _line_gate(book_title, ep if phase != "v3_triage" else None)
     only = set(body.only) if (body and body.only) else None
     if only and phase not in ("v3_k2", "v3_redo", "v3_h3"):
         raise HTTPException(status_code=422, detail="only 仅支持 v3_k2/v3_redo")

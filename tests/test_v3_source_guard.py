@@ -158,10 +158,13 @@ def test_triage_save_wiring_resets_downstream():
 
 def test_router_stale_gate_wiring():
     src = open("app/routers/anim_v3.py", encoding="utf-8").read()
-    # 19 个变更端点全部带 ep 进闸 (GET 不拒 — 页面要能开才能看见警告)
+    # 18 个变更端点全部带 ep 进闸 (GET 不拒 — 页面要能开才能看见警告)
     # (1112 +1: shots/split_all 全拆 — 同拆行家族同闸)
     # (1125 +1: direct/retranslate 定点补译 — ⑥ 词表闸打回的正路, 改英文译文同闸)
-    assert src.count("_line_gate(book_title, ep)") == 19
+    # (1212 -1: v3_triage 启动豁免 stale — 稿件改后 ① 必须能重跑, 否则回不去 ① 死锁
+    #  (高效能 ep4 口播稿重生成实锤); 与 run_phase 层豁免、下方「① 本体不闸」口径对齐)
+    assert src.count("_line_gate(book_title, ep)") == 18
+    assert '_line_gate(book_title, ep if phase != "v3_triage" else None)' in src
 
 
 def test_tts_self_provision_wiring():

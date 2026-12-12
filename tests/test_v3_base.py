@@ -122,3 +122,17 @@ def test_rail_gate_keys_match_backend():
         assert g is None or g in GATE_CHAIN, f"未知闸键: {g}"
     assert by_id["concept"] == "arcs"      # 立意页的闸键叫 arcs (相位名), 不叫 concept
     assert by_id["shots"] == "shots" and by_id["triage"] == "triage"
+
+
+def test_v3_start_triage_exempt_from_stale_gate(monkeypatch):
+    """1212 死锁修: 稿件改后 ① 分诊必须能重跑 — 路由层漏豁免时 ① 自身被指纹闸 409,
+    用户永远回不去 ① (高效能 ep4 口播稿重生成实锤)。v3_triage 启动不查 stale
+    (ep=None), 其余相位照查 — 与 v3_pipeline.run_phase 的豁免口径对齐。"""
+    import app.routers.anim_v3 as R
+    calls = []
+    monkeypatch.setattr(R.anim_service, "resolve_ep", lambda b, e: (b, "测试书"))
+    monkeypatch.setattr(R, "_line_gate", lambda t, e=None: calls.append(("gate", t, e)))
+    monkeypatch.setattr(R.anim_service, "start_phase", lambda b, e, p, **kw: {"ok": True})
+    R.v3_start("bid", 4, "v3_triage", None)
+    R.v3_start("bid", 4, "v3_arcs", None)
+    assert calls == [("gate", "测试书", None), ("gate", "测试书", 4)]
