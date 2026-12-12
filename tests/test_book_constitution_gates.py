@@ -17,6 +17,8 @@ from app.services.book_service.creation_common import constitution_issues
 from app.services.book_service.episode_gen import (
     _recap_stitch_issues,
     _sibling_echo_issues,
+    _teaser_next_issues,
+    _teaser_repeat_issues,
 )
 
 BOOK = "高效能人士的七个习惯"
@@ -171,3 +173,59 @@ def test_bridge_jargon_is_flagged_and_rewritten():
     assert out == "你做乙方也一样。客户一句话把你点着，是一回事。" and "本质同构" in hits
     assert any(i.startswith("内部黑话渗稿") and "机制同构" in i for i in
                validate_script("机制同构。", 300, book_title=BOOK)[1])
+
+
+# ── ⑦ 预告对账 (1126): 死正则修活 + 自恋 + 脱锚 ─────────────────────────
+
+def test_teaser_regex_matches_all_real_formats():
+    from app.services.book_service.episode_gen import _TEASE_RE
+    for fmt in ("下一集，我们来测测你的成长阶段：你以为的成熟可能只是在假装独立？",
+                "下一集给你刺激-回应暂停键，先夺回人生主动权",
+                "下一集咱们聊：手里的方向，到底该由谁来定？",
+                "下集聊聊：为什么好人缘不是请客吃饭？"):
+        assert _TEASE_RE.findall(fmt), fmt
+    assert not _TEASE_RE.findall("我是老谭，拆一本书，翻一座山。咱们下一集，见。")
+    assert not _TEASE_RE.findall("整套五件工具的行动清单统一放在第七集行动册等你。")
+
+
+def _book_with_roadmap(eps: dict[int, tuple[str, dict]]) -> NS:
+    return NS(episodes=[NS(ep_index=i, script_text=t, roadmap_json=rm)
+                        for i, (t, rm) in sorted(eps.items())])
+
+
+def test_teaser_repeat_fires_on_real_ep5_ep6_verbatim_pair():
+    t = "下一集，为什么有人帮你一次就记你十年，有人天天请客吃饭却换不来真心？"
+    book = _book({5: _tail(_script(), t), 6: _tail(_script(), t)})
+    iss = _teaser_repeat_issues(book, book.episodes[1], book.episodes[1].script_text)
+    assert len(iss) == 1 and iss[0].startswith("预告复读上集预告"), iss
+    assert _teaser_repeat_issues(book, book.episodes[0], book.episodes[0].script_text) == []  # 首集豁免
+
+
+def test_teaser_narcissus_fires_on_ep6_real_case():
+    hook = "为什么说，你对客户笑脸相迎，对家人却恶语相向？\n\n为什么你天天请客吃饭，关键时刻却没人帮你？"
+    t = "下一集，为什么有人帮你一次就记你十年，有人天天请客吃饭却换不来真心？"
+    cur = _script(s0=_seg(0, extra=hook + "\n\n"), s6=_seg(6, extra=t + "\n\n"))
+    nxt_rm = {"主题": "行动册装订 —— 五件工具一页纸，从明天开始自动驾驶"}
+    book = _book_with_roadmap({6: (cur, {}), 7: ("", nxt_rm)})
+    iss = _teaser_next_issues(book, book.episodes[0], cur)
+    assert any(i.startswith("预告自恋") for i in iss), iss
+    assert any(i.startswith("预告脱锚") for i in iss), iss   # 对下集行动册重合≈0
+    # 合法预告不误报: ep4 真预告 vs ep5 真 roadmap (校准 0.24)
+    ok_t = "下一集，为什么你列了十条待办，完成的永远是那三件急事？"
+    ok_cur = _script(s6=_seg(6, extra=ok_t + "\n\n"))
+    ok_rm = {"主题": "要事过滤网 —— 第四代时间管理，把伪工作挡在门外",
+             "黄金三秒钩子": "为什么说，你的日程表满满当当，年终总结却写不出三件有价值的事？",
+             "承上": "宪法有了，方向有了", "启下": "下一集给你要事过滤网——把80%的伪工作挡在门外"}
+    book_ok = _book_with_roadmap({4: (ok_cur, {}), 5: ("", ok_rm)})
+    assert _teaser_next_issues(book_ok, book_ok.episodes[0], ok_cur) == []
+
+
+def test_teaser_gates_skip_when_no_teaser_or_no_labels():
+    book = _book_with_roadmap({6: (_script(), {}), 7: ("", {"主题": "行动册装订"})})
+    assert _teaser_next_issues(book, book.episodes[0], _script()) == []        # 无预告
+    hook = "为什么你天天请客吃饭，关键时刻却没人帮你？"
+    cur = _script(s0=_seg(0, extra=hook + "\n\n"), s6=_seg(6, extra="下一集，" + hook + "\n\n"))
+    book2 = _book_with_roadmap({6: (cur, {}), 7: ("", {})})
+    assert any(i.startswith("预告自恋") for i in _teaser_next_issues(book2, book2.episodes[0], cur))
+    book3 = _book_with_roadmap({6: ("先讲概念。\n\n下一集，为什么你天天请客吃饭，关键时刻却没人帮你？\n\n", {})})
+    assert _teaser_next_issues(book3, book3.episodes[0], book3.episodes[0].script_text) == []  # 旧裸稿无钩子段标签→自指跳过; 无下集→脱锚跳过

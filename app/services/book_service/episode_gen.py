@@ -507,26 +507,33 @@ def _flow_smooth_pass(out: str, *, ep, book, req_cta: bool, series_word: str,
     return out
 
 
+# 1126 预告句提取正则 — 旧式「下[一]?集[预要聊说讲]」与全部真实预告格式零匹配 (死闸实锤:
+# 7 集回放的预告全是「下一集，…/下一集给你…/下一集咱们聊：…」, 首字符都是逗号/给/咱),
+# ep6 预告一字不动复读上集预告就是从这道死闸漏的。放宽为「下一集/下集/下期」前缀 + 4~60 字,
+# 品牌句「咱们下一集，见」(集后仅 2 字) 与「第七集行动册」(无「下」前缀) 天然不误配。
+_TEASE_RE = re.compile(r"下[一]?集[^。！？\n]{4,60}|下期[^。！？\n]{4,60}")
+
+
 def _teaser_repeat_issues(book: BookProject, ep: Episode, text: str) -> list[str]:
     """预告复读上集预告 (1103 T2, 提示级): 承接问句被原样当预告甩给下一集.
 
     实锤: ep2 重生成稿预告「下一集聊：为什么越急着给答案，客户越把嘴闭上？」≈ep1
     给 ep2 的接续问句 (bigram J≈0.74), 而 ep3 真题材是信任等式 — 观众按错预期等下集。
-    首集 (无上集预告) 豁免; 收官集预告已被确定性删除, 自然不触发。
+    1126 再实锤 (高效能 7 集回放): ep6 预告一字不动复读 ep5 预告 (J=1.0), 全靠此闸 —
+    旧正则零匹配没接住, 本批修活。首集 (无上集预告) 豁免; 收官集预告已被确定性删除。
     """
     out: list[str] = []
     if ep.ep_index <= 1:
         return out
-    _tease_re = re.compile(r"下[一]?集[预要聊说讲][^。！？\n]{4,60}|下期[预要][^。！？\n]{4,60}")
 
     def _bg(s: str) -> set[str]:
         return {s[i:i + 2] for i in range(len(s) - 1)} if len(s) > 1 else set()
 
-    mine = _tease_re.findall(text or "")
+    mine = _TEASE_RE.findall(text or "")
     if not mine:
         return out
     prev = next((e2 for e2 in book.episodes if e2.ep_index == ep.ep_index - 1), None)
-    prev_teases = _tease_re.findall((prev and prev.script_text) or "")
+    prev_teases = _TEASE_RE.findall((prev and prev.script_text) or "")
     for m in mine:
         bm = _bg(m)
         for p in prev_teases:
@@ -535,6 +542,50 @@ def _teaser_repeat_issues(book: BookProject, ep: Episode, text: str) -> list[str
                 return [f"预告复读上集预告: 「{m[:40]}」≈上集预告「{p[:40]}」— "
                         "承接问句被当预告甩给下一集; 预告须讲下集真题材 "
                         f"(本集启下: {str((ep.roadmap_json or {}).get('启下') or '')[:40]})"]
+    return out
+
+
+def _teaser_next_issues(book: BookProject, ep: Episode, text: str) -> list[str]:
+    """预告对账两查 (1126, 提示级): 预告自恋 (讲的是本集题材) / 预告脱锚 (与下集对不上账)。
+
+    实锤 (高效能 7 集回放): ep6 预告「为什么有人帮你一次就记你十年，有人天天请客吃饭
+    却换不来真心？」— 那是本集自己的钩子题材, 对下集 (行动册装订) 重合 0.00, 观众等来
+    的下集完全不是预告那道菜。三信号阈值按 7 集真数据校准: 合法预告 vs 本集钩子段
+    ≤0.13 / vs 上集预告 J ≤0.11 / vs 下集 roadmap ≥0.18, 断链集三路全爆 (0.31/1.00/0.00)。
+    自指查不豁免 ep1 (首集预告也能自恋); 下集不存在 (末集) 只查自指; 无钩子段标签的
+    旧裸稿跳过自指; 无预告不查。预告本体提取与 T2 同源 (_TEASE_RE)。
+    """
+    out: list[str] = []
+    if not text:
+        return out
+    mine = _TEASE_RE.findall(re.sub(r"【[^】]*】", "", text))
+    if not mine:
+        return out
+    t = mine[-1]
+    from .creation_common import _content_bigrams, _label_segments
+
+    def _ov(a: str, b: str) -> float:
+        ba, bb = _content_bigrams(a), _content_bigrams(b)
+        return len(ba & bb) / len(ba) if ba else 1.0
+
+    my_hook = next((body for _a, _b, name, body in _label_segments(text) if "钩子" in name), "")
+    if my_hook:
+        ov_self = _ov(t, my_hook)
+        if ov_self >= 0.25:
+            out.append(f"预告自恋: 「{t[:36]}」与本集钩子同题材 (重合 {ov_self:.0%}) — "
+                       "预告须讲下一集的真悬念, 禁把本集钩子换个说法再甩一遍")
+    nxt = next((e2 for e2 in book.episodes if e2.ep_index == ep.ep_index + 1), None)
+    if nxt is not None:
+        rm = nxt.roadmap_json or {}
+        ref = " ".join(str(rm.get(k) or "") for k in ("主题", "黄金三秒钩子", "承上", "启下"))
+        if nxt.script_text:   # 下集已生成: 正文钩子段并入参考 (比 roadmap 更贴真稿)
+            ref += " " + next((body for _a, _b, name, body in _label_segments(nxt.script_text)
+                               if "钩子" in name), "")
+        if ref.strip():
+            ov_next = _ov(t, ref)
+            if ov_next < 0.15:
+                out.append(f"预告脱锚: 「{t[:36]}」与第{nxt.ep_index}集题材对不上账 (重合 {ov_next:.0%}) — "
+                           f"预告须埋第{nxt.ep_index}集的真悬念 (下集主题: {str(rm.get('主题') or '')[:30]})")
     return out
 
 
@@ -2435,6 +2486,8 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
     issues += _coverage_dup_issues(book, ep)
     # 1103 T2: 预告复读闸 (提示级) — 与双排重同位, 修稿复检同规
     issues += _teaser_repeat_issues(book, ep, out)
+    # 1126 预告对账闸 (提示级): 预告自恋 / 预告脱锚 — 与 T2 同源同规 (死正则同批修活)
+    issues += _teaser_next_issues(book, ep, out)
     # 1126 宪法配套跨集两查 (提示级): 回顾咬合 / 跨集同句
     issues += _recap_stitch_issues(book, ep, out)
     issues += _sibling_echo_issues(book, ep, out)
@@ -2448,7 +2501,9 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
         checks["ep1_guide_hits"] = f"{sum(1 for e2 in _guide_eps if e2.title[:4] in out)}/{len(_guide_eps)}"
     # 1019 B2 收官集预告残留兜底 (确定性删行已跑, 残留=变体形态, 记录级)
     if _is_laotan and ep.ep_index >= _total_eps and _total_eps > 1:
-        if re.search(r"下[一]?集[预要聊说讲]|下期[预要]", re.sub(r"【[^】]*】", "", out)):
+        # 1126 同死正则修活: (?!，?见) 保品牌句「咱们下一集，见」不误报
+        if re.search(r"下[一]?集(?!，?见)[^。！？\n]{4,60}|下期[^。！？\n]{4,60}",
+                     re.sub(r"【[^】]*】", "", out)):
             checks["finale_tease_left"] = True
     if coverage and coverages:
         flat = [c for cs in coverages for c in cs]

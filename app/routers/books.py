@@ -1475,6 +1475,7 @@ def edit_episode(book_id: str, n: int, body: EpisodeEdit, db: Session = Depends(
                 _recap_stitch_issues,
                 _sibling_echo_issues,
                 _story_dup_issues,
+                _teaser_next_issues,
                 _teaser_repeat_issues,
             )
             _total = len(ep.book.episodes) or 6
@@ -1499,6 +1500,8 @@ def edit_episode(book_id: str, n: int, body: EpisodeEdit, db: Session = Depends(
             relint_issues += _story_dup_issues(ep.book, ep, ep.script_text or "")
             relint_issues += _coverage_dup_issues(ep.book, ep)
             relint_issues += _teaser_repeat_issues(ep.book, ep, ep.script_text or "")
+            # 1126 预告对账闸 (提示级): 本集或上下集改稿后, 自指/脱锚现读现比
+            relint_issues += _teaser_next_issues(ep.book, ep, ep.script_text or "")
             # 1126 宪法配套跨集两查 (提示级): 本集或上一集改稿后, 回顾咬合/跨集同句现读现比
             relint_issues += _recap_stitch_issues(ep.book, ep, ep.script_text or "")
             relint_issues += _sibling_echo_issues(ep.book, ep, ep.script_text or "")
