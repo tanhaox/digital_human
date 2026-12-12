@@ -377,3 +377,54 @@ def test_hook_open_mold_cross_episode_check():
     book_ok = _book_with_roadmap({4: (prev_diff, {}), 5: (cur, {})})
     assert not any(i.startswith("钩子开头同模") for i in
                    _hook_cta_echo_issues(book_ok, book_ok.episodes[1], cur))
+
+
+# ── ⑫ 房式骨架关节去同模 (1212 病灶②): 行动册句池 / 收尾关节 / 回顾变体 ────
+
+def test_booklet_pool_rotates_and_dodges_counting_gate():
+    import re
+    from app.services.book_service.episode_gen import _booklet_sentence
+    outs = [_booklet_sentence(i, "五件工具", i - 1) for i in range(2, 8)]
+    assert len(set(outs)) == len(outs), "相邻集行动册句必须不同款"
+    for s in outs:
+        assert "行动册" in s and "末集" in s
+        # 收尾计数收口闸三窄 pattern (creation_common.validate_script 同款): 「第X集…装订/行动册」
+        assert not re.search(r"第[一二三四五六七八九\d]\s*集[^。！？\n]{0,20}(装订|集齐|拼完|行动册)", s), s
+
+
+def test_tail_joint_mold_echo_adjacent():
+    q = "为什么重要的事总被插队？"
+    cta5 = _seg_bare(6, "很多人说要事第一就是列优先级，还有人说关键是学会拒绝，你站哪边？\n\n"
+                        "下次制定周计划前，翻出来过一遍再排日程。\n\n"
+                        "下一集，为什么有人帮你一次就记你十年？\n\n")
+    cta6 = _seg_bare(6, "很多人说要主动付出，还有人说要设立边界，你站哪边？\n\n"
+                        "下次想发火前，翻出来过一遍再开口。\n\n"
+                        "下一集，五件工具怎么拼成一张行动清单？\n\n")
+    cta3 = _seg_bare(6, "这两派你身边各有一个，你押哪边？\n\n"
+                        "存下这三句，下次评审方案前照着走一遍。\n\n"
+                        "下一集，手里的方向该由谁来定？\n\n")
+    prev = _script(s6=cta5)
+    cur = _script(s6=cta6)
+    far = _script(s6=cta3)
+    book = _book_with_roadmap({3: (far, {}), 5: (prev, {}), 6: (cur, {})})
+    iss = _hook_cta_echo_issues(book, book.episodes[2], cur)
+    assert any(i.startswith("收尾关节同模") and "你站哪边" in i and "第5集" in i for i in iss), iss
+    assert any(i.startswith("收尾关节同模") and "翻出来过一遍" in i for i in iss), iss
+    # 换款收尾 (ep3) 与相邻不同款 → 不报
+    rotated = _script(s6=cta3)
+    book_ok = _book_with_roadmap({5: (prev, {}), 6: (rotated, {})})
+    assert not any(i.startswith("收尾关节同模") for i in
+                   _hook_cta_echo_issues(book_ok, book_ok.episodes[1], rotated))
+
+
+def test_recap_stitch_accepts_opening_variants():
+    q = "火气上头的那一下，怎么按下暂停键"
+    prev = _tail(_script(), f"下一集，{q}？")
+    variant = _script(s1=_seg(1, extra="上一集结尾留了个扣子：" + q + "？\n\n差别就在那半秒钟。\n\n"))
+    book = _book({2: prev, 3: variant})
+    assert _recap_stitch_issues(book, book.episodes[1], variant) == []
+    stale = _script(s1=_seg(1, extra="上一集结尾留了个扣子：手里的方向到底该由谁来定？\n\n差别就在那半秒钟。\n\n"))
+    assert len(_recap_stitch_issues(book, book.episodes[1], stale)) == 1
+    # 非问句引导 (「上集说的方法：X」) 不勾进咬合检查
+    notq = _script(s1=_seg(1, extra="上集说的那个方法：要事第一。\n\n差别就在那半秒钟。\n\n"))
+    assert _recap_stitch_issues(book, book.episodes[1], notq) == []

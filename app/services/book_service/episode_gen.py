@@ -403,7 +403,8 @@ def _dual_gate_pass(out: str, *, ep, book, req_cta: bool, series_word: str,
                 "D4 密度=在断层区间中部补一针短设问 (自问自答, ≤20字, 不打断案例); "
                 "L5 前置=把概念表正式名挪进/复述进【核心概念拆解（一）】引入段前两句; "
                 "L1 气口=>30字无逗号句在自然停顿处补逗号; "
-                "D6 评论钩=用站队式('你站哪边'式含问号), 禁用'评论区/留言'字样(硬邀请禁令); "
+                "D6 评论钩=站队式含问号 (两派对立, 形态禁与相邻集同款: 二选一站队/代价对比问/你押哪边式轮换), "
+                "禁用'评论区/留言'字样(硬邀请禁令); "
                 "D7 时长=只许删冗句收带 (禁砍案例/数字/CTA); 其余项按说明对症改。"
                 "铁律: 段落标签【…】与【卡】【图:…】钉标记行与⟦⟧原话一字不动, 数字/案例"
                 "事实/钩子段前150字不动, 概念表词原词保留"
@@ -673,6 +674,23 @@ def _hook_cta_echo_issues(book: BookProject, ep: Episode, text: str) -> list[str
             shown = "；".join(f"「{l[:18]}」×第{'、'.join(map(str, sorted(epns)))}集"
                               for l, epns in list(cta_hits.items())[:2])
             out.append(f"转发话术同模: {shown} — 转发理由按本集秘籍现造, 禁套固定句模 (同质化)")
+        # 1212 病灶②: 收尾关节同模 — 站队问「你站哪边」/收藏句「翻出来过一遍」相邻集同款
+        # (ep5/ep6 站队 + ep4/5/6 收藏实锤; 转发句上面已查, 此处补剩下两个焊死关节)
+        for mk in ("你站哪边", "翻出来过一遍"):
+            if mk not in my_tail:
+                continue
+            hit_eps = []
+            for e2 in book.episodes:
+                if abs(e2.ep_index - ep.ep_index) != 1 or not e2.script_text:
+                    continue
+                other_t = next((body for _a, _b, name, body in _label_segments(e2.script_text)
+                                if "总结" in name), "")
+                if mk in other_t:
+                    hit_eps.append(e2.ep_index)
+            if hit_eps:
+                out.append(f"收尾关节同模: 「{mk}」与第{'、'.join(map(str, hit_eps))}集收尾同款 — "
+                           "站队问/收藏句形态相邻集禁同款, 按宪法 §3.6 变体轮换 "
+                           "(站队: 二选一/代价对比/你押哪边; 收藏: 存下这条/做X前翻一眼)")
     return out
 
 
@@ -693,6 +711,25 @@ def _closing_line(ep_index: int) -> str:
     return _CLOSING_POOL[(max(int(ep_index or 1), 1) - 2) % len(_CLOSING_POOL)]
 
 
+# ── 1212 行动册句池 (系列预告句按集号轮换, 病灶②关节) — 旧版每集注入同一句模
+#    「这是X里的第N件, 整套X的行动清单统一放在末集行动册等你」(ep5/ep6 近逐字实锤,
+#    ep3 是第三种说法证明变体本来就有)。变体保语义三件套 (系列词+第N件+末集行动册)
+#    只换皮; 全用「末集」避开收尾计数收口闸 (禁「第X集…装订/行动册」三窄 pattern)。 ──
+_BOOKLET_POOL = (
+    "这是{sw}里的第{n}件，整套{sw}的行动清单统一放在末集行动册等你。",
+    "第{n}件到手。{sw}的完整行动清单不散卖——末集行动册一次装订齐给你。",
+    "{sw}拼到第{n}件，整套的行动清单末集行动册里一并给你。",
+    "把第{n}件收进工具箱，{sw}的行动清单统一压在末集行动册。",
+    "第{n}件讲完，{sw}的行头凑齐大半——行动清单末集行动册统一交给你。",
+)
+_BOOKLET_CN = {2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八", 9: "九"}
+
+
+def _booklet_sentence(ep_index: int, series_word: str, nth: int) -> str:
+    s = _BOOKLET_POOL[(max(int(ep_index or 2), 2) - 2) % len(_BOOKLET_POOL)]
+    return s.format(sw=series_word, n=_BOOKLET_CN.get(int(nth), str(nth)))
+
+
 # ── 1126 宪法配套跨集两查 (提示级: 文案不带「(阻断)」; 与上面三道跨集排重同位 —
 # 生成终检 + 修稿复检同规。单稿四查见 creation_common.constitution_issues) ──
 def _recap_stitch_issues(book: BookProject, ep: Episode, text: str) -> list[str]:
@@ -707,14 +744,17 @@ def _recap_stitch_issues(book: BookProject, ep: Episode, text: str) -> list[str]
     if not prev or not prev.script_text:
         return []
     from .creation_common import _content_bigrams
-    m = re.search(r"上集[^。！？\n]{0,8}问[：:，]?\s*([^。！？\n]{6,})", text)
+    # 1212 病灶②: 回顾开场形态可轮换 (宪法 §3.3① 变体), 咬合闸认整个变体族 —
+    # 「上集我们问：X」/「上一集结尾留了个扣子：X」/「上集那道题吗？X」; 中段须带
+    # 问/留/题 标记词 + 冒号问号收口, 防把「上集说的方法：X」类非问句误勾进来
+    m = re.search(r"(?:上集|上一集)[^。！？\n]{0,10}?(?:问|留|题)[^。！？\n]{0,4}[：:？?]\s*([^。！？\n]{6,})", text)
     if not m:
         return []
     q = m.group(1)
     bq = _content_bigrams(q)
     bt = _content_bigrams(prev.script_text[-400:])
     if bq and bt and len(bq & bt) / len(bq) < 0.3:
-        return [f"回顾失配: 「上集我们问：{q[:26]}」在上一集现稿结尾找不到 — "
+        return [f"回顾失配: 回顾咬合句引的问题「{q[:26]}」在上一集现稿结尾找不到 — "
                 "上一集重生成/改稿后本集回顾须同步 (咬合件=上一集结尾留下的悬念问句)"]
     return []
 
@@ -1009,11 +1049,12 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
         # (生成器叫写、校验器判违规, ep3 meta「收尾计数收口: 第7集行动册」实锤) — 宪法 §3.6
         # 与校验器对齐为「末集」; 回顾段首现自解释/件序/站队钩/CTA 规格全在宪法, 此处只留数据
         _sw = _series_word or f"{_cn(_tool_n)}件工具"
-        _booklet_line = (
-            f"这是{_sw}里的第{_cn(ep.ep_index - 1)}件, 整套{_sw}的行动清单统一放在末集行动册等你"
-            if _is_tool_ep else "")
+        # 1212 病灶②: 行动册句按集号轮换 (_BOOKLET_POOL), 旧固定句模 ep5/ep6 近逐字实锤
+        _booklet_line = (_booklet_sentence(ep.ep_index, _sw, ep.ep_index - 1)
+                         if _is_tool_ep else "")
         if _booklet_line:
-            _hook_extra += ("行动册预告句 (总结段, 与系列感合流一句; 回顾段已提则换说法): "
+            _hook_extra += ("本集行动册句 (总结段, 与系列感合流一句, 全篇仅此一句, 用注入原文; "
+                            "回顾段已提系列位则换说法): "
                             + _booklet_line + "\n")
         # 1126 收口句池: 旧版全系列写死同一句 = 平台公约的同质化内容 (ep2/ep3 原句相同);
         # 口径三则①(不评企业好坏) 不变, 只按集号轮换说法 (变体取自 0927 口径文档自带的换说法清单)
@@ -2136,7 +2177,8 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                 "'转发句\\n收藏句\\n原预告行原样保留在最后', 其余任何行禁改、禁动段落标签与⟦⟧原话。"
                 "转发句: 对象=本集秘籍对应的痛点人群, 理由用本集工具的**回指** ('这套问话'/"
                 "'这套问话'式, 禁工具名全称《…》再出现, 禁'转给那个…的人'句式); "
-                "收藏句: 给场景理由 ('下次…之前翻出来过一遍'式, 挂钩本集工具使用场景)。"
+                "收藏句: 给场景理由挂钩本集工具使用场景, 形态禁与相邻集同款 "
+                "('下次X前翻出来过一遍'/'存下这条，X的时候照着走'/'做X前翻一眼这页'式轮换)。"
                 "两句都禁复用稿内任何已有连续6字 (复读检测会打回)。",
                 "", model="pro", max_tokens=1500, tag="epgen:cta")
             if cta is None:
@@ -2144,7 +2186,8 @@ def generate_episode(db: Session, ep: Episode) -> Episode:
                     "你是口播稿CTA编辑。任务只有一个: 在收尾段内、下集预告行之前, 追加现造的"
                     "转发号召与收藏号召各一句。转发句: 对象=本集秘籍对应的痛点人群, 理由用"
                     "本集工具的**回指** ('这套问话'式, 禁工具名全称《…》再出现, 禁'转给那个…的人'句式); "
-                    "收藏句: 给场景理由 ('下次…之前翻出来过一遍'式, 挂钩本集工具使用场景)。"
+                    "收藏句: 给场景理由挂钩本集工具使用场景, 形态禁与相邻集同款 "
+                    "('下次X前翻出来过一遍'/'存下这条，X的时候照着走'式轮换)。"
                     "两句都禁复用稿内任何已有连续6字 (复读检测会打回)。"
                     "铁律: 只在收尾段内追加这两句, 禁改稿内任何已有句子、禁动段落标签与⟦⟧原话。"
                     "直接输出追加后的完整稿。",
