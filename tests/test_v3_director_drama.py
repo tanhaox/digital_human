@@ -460,3 +460,61 @@ def test_prompts_carry_dead_shot_and_clean_frame_rules():
     assert "不算动作" in v3redo._REDO_SYS and "相邻两镜的动作与机位角度至少换一样" in v3redo._REDO_SYS
     assert "dead_shot_issue" in inspect.getsource(v3redo.run)      # 重做同闸
     assert "d[\"performance\"] = g[\"motion\"]" in inspect.getsource(v3redo.run)
+
+
+# ── 1213 治本第二段: 近景系下限配额 + 转折镜优先吃运镜配额 ──────────────
+
+def _drama_shot(sid, refs, est=7.0, arc_id="A1"):
+    s = _shot(sid, refs, arc_id=arc_id, est=est)
+    s.pop("keyframe_zh", None)
+    return s
+
+
+def test_close_size_floor_flags_wide_skew():
+    """大场景有下限而近景系没有 → LLM 往广里切无护栏 (ep4: 20/44 远景系 + 特写 0)。"""
+    arcs = [_arc(case=True)]
+    shots = [_drama_shot("s1", [1], est=8.0), _drama_shot("s2", [3], est=8.0),
+             _drama_shot("s3", [7], est=8.0), _drama_shot("s4", [9], est=8.0)]
+    direct = {s["sid"]: _d(size=("大场景" if i < 3 else "中景"),
+                           cam=dict(_FIXED))
+              for i, s in enumerate(shots)}
+    iss = vd.validate(direct, shots, arcs)["弧级"]
+    assert any("景别配额" in i and "近景+特写" in i for i in iss), iss
+    direct["s4"]["size"] = "近景"
+    assert not any("景别配额" in i for i in
+                   vd.validate(direct, shots, arcs)["弧级"]), "达到 1/4 下限即清"
+
+
+def test_turn_shot_upgrade_and_priority_keep():
+    """转折镜=戏眼优先吃运镜: 槽长合格则确定性升推; 配额超额降级时转折镜优先保留。"""
+    arcs = [_arc(case=True)]
+    shots = [_drama_shot("s1", [1], est=8.0), _drama_shot("s2", [3], est=8.0),
+             _drama_shot("s3", [5], est=8.0)]          # s3 覆盖转折行 L5
+    direct = {"s1": _d(cam=dict(_PUSH)), "s2": _d(cam=dict(_PUSH)),
+              "s3": _d(cam=dict(_FIXED))}              # LLM 自选 2 运镜, 转折镜固定
+    tsid = vd._turn_sids(shots, {"A1": arcs[0]})
+    assert tsid == {"A1": "s3"}
+    assert vd._upgrade_turn_moves(direct, shots, tsid) == 1
+    assert direct["s3"]["cam"]["kind"] == "推" and direct["s3"]["cam"]["speed"] == "慢"
+    # 槽长 <6s 不强升 (幅度天花板=槽长)
+    short = _drama_shot("s3", [5], est=4.0)
+    d2 = {"s1": _d(cam=dict(_FIXED)), "s3": _d(cam=dict(_FIXED))}
+    assert vd._upgrade_turn_moves(d2, [_drama_shot("s1", [1], est=8.0), short],
+                                  {"A1": "s3"}) == 0
+    # 超额降级保留序: 转折镜排首位 — LLM 第三镜被降, 转折镜不会被挤掉
+    assert vd._turn_sids(shots, {"A1": arcs[0]}) == {"A1": "s3"}
+
+
+def test_validate_turn_move_advisory():
+    """转折镜被手改回固定且配额有余 → 弧级提醒 (兜人改稿面, 不拦闸)。"""
+    arcs = [_arc(case=True)]
+    s1, s2, s3 = (_drama_shot("s1", [1], est=8.0), _drama_shot("s3", [3], est=8.0),
+                  _drama_shot("s5", [5], est=8.0))
+    shots = [s1, s2, s3]
+    direct = {"s1": _d(cam=dict(_PUSH)), "s2": _d(cam=dict(_FIXED)),
+              "s3": _d(cam=dict(_FIXED))}
+    iss = vd.validate(direct, shots, arcs)["弧级"]
+    assert any("转折镜" in i and "优先吃运镜" in i for i in iss), iss
+    direct["s3"]["cam"] = dict(_PUSH)
+    assert not any("转折镜" in i and "优先吃运镜" in i for i in
+                   vd.validate(direct, shots, arcs)["弧级"]), "转折镜有运镜即清"

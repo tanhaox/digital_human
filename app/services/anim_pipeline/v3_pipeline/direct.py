@@ -315,6 +315,18 @@ def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]],
     max_micro = max(2, -(-n // 2))
     if micro > max_micro:
         out.setdefault("弧级", []).append(f"特写配额: {micro}/{n} 超上限 {max_micro}")
+    # 1213 近景系下限 (用户拍板「治本第二段」): 大场景有下限而特写/近景没有 → LLM 往广里切
+    # 无护栏 (ep4 实锤: 大场景+全景 20/44=45% 且特写 0 — 固定远景=幻灯片感, 且摇/升降被
+    # 特写/近景限定 → 运镜无处落)。与大场景下限对称, 同为弧级策略提醒不拦闸。
+    # 仅 1125 D 全输入模式生效 — 本文件零扰动惯例「不传 arcs 或弧无 beats = 存量口径」。
+    if any(is_case_arc(a) and a.get("beats") for a in (arcs or [])):
+        close_n = sum(1 for s in shots
+                      if str((direct.get(str(s["sid"])) or {}).get("size")) in ("近景", "特写"))
+        need_close = max(1, -(-n // 4))
+        if close_n < need_close:
+            out.setdefault("弧级", []).append(
+                f"景别配额: 近景+特写 {close_n}/{n} (需≥{need_close}) — 全是远景系=幻灯片感, "
+                "摇/升降也只准落特写/近景 (运镜无处可用)")
     for aid, ss in by_arc.items():
         n_move = sum(1 for x in ss if x["kind"] not in NO_MOVE)
         if n_move > MAX_MOVE_PER_ARC:
@@ -325,9 +337,20 @@ def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]],
         tn = turn_no(a)
         if tn is None or not is_case_arc(a):
             continue
-        if not any(str(s.get("arc_id") or "") == aid and not s.get("audio_muted")
-                   and tn in (s.get("line_refs") or []) for s in shots):
+        _tsid = next((str(s["sid"]) for s in shots
+                      if str(s.get("arc_id") or "") == aid and not s.get("audio_muted")
+                      and tn in (s.get("line_refs") or [])), None)
+        if _tsid is None:
             out.setdefault("弧级", []).append(f"弧 {aid} 有转折行 L{tn} 但无转折镜 — 戏没有拐点")
+            continue
+        # 1213 转折镜优先吃运镜配额 (用户拍板): 转折=全弧戏眼。运行层已确定性升「推」
+        # (_upgrade_turn_moves), 此处兜人改稿面 — 转折镜被手改回固定且配额有余即提醒。
+        _dk = str(((direct.get(_tsid) or {}).get("cam") or {}).get("kind") or "待定")
+        _mv = sum(1 for x in by_arc.get(aid, []) if x["kind"] not in NO_MOVE)
+        if _dk in NO_MOVE and _mv < MAX_MOVE_PER_ARC:
+            out.setdefault("弧级", []).append(
+                f"弧 {aid} 转折镜 {_tsid} 固定且运镜配额有余 ({_mv}/{MAX_MOVE_PER_ARC}) — "
+                "转折=戏眼优先吃运镜; 槽长不足 6s 时回 ③ 拆行")
     return out
 
 
@@ -371,7 +394,7 @@ _SYS = f"""你是短视频的动画导演。输入镜清单 (镜号|槽长秒|�
 2. 槽长 <{MIN_MOVE_SLOT_S:g}s 的镜只准 固定 (短槽物理上折成小幅, 写了也白写); 运镜镜槽长 >10s 改固定 (h3 工位 10s 硬上限, 槽长超了必截尾)。
 3. 摇/升降 幅速只准律档 (大+慢 — 模型稳定档); 推幅速自由; **每弧运镜镜至多 2 个**。
 4. 景别**封闭枚举, 只准从中选**: {SIZES_STR} — 不准自创词 (大全景/中近景/远景 都非法)。
-5. 景别节奏: 大场景+全景 约每 4 镜 1 镜; 特写不过半; **相邻镜景别必须换一档**。
+5. 景别节奏: 大场景+全景 约每 4 镜 1 镜; 近景+特写 ≥ 每 4 镜 1 镜 (1213 下限 — 全远景=幻灯片感, 摇/升降也只准落特写/近景); 特写不过半; **相邻镜景别必须换一档**。
 6. 主体运动 = 事件槽唯一源, 一句结构化: **主体+动作+起承节奏** (动作怎么起、
    怎么收, 如: 技术员俯身检查主机指示灯, 随后直起身合上检修盖); 槽 ≥9s 可两短句。
    只动画面句里已有的实体, 禁添画面外动物/器物。
@@ -522,7 +545,12 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
                 "motion": perf or str(r.get("motion") or "")[:120],
                 "light": str(r.get("light") or "")[:80],
             }
-    # 每弧运镜 ≤MAX_MOVE_PER_ARC: 超额确定性降级为固定 (按镜序保留前 N 个)
+    # 1213 转折镜优先吃运镜配额 (用户拍板): 案例弧的转折镜是全弧戏眼 — 槽长合格
+    # (6-10s) 而转折镜还是固定/待定时, 确定性升「推」(8/8 可控档)。跑在超额降级之前
+    # = 转折镜的配额请求排在 LLM 自选之前; 降级侧同权 (转折镜排在保留序首位)。
+    _turn_sid: dict[str, str] = _turn_sids(shots, arc_of)
+    _upgrade_turn_moves(direct, shots, _turn_sid)
+    # 每弧运镜 ≤MAX_MOVE_PER_ARC: 超额确定性降级为固定 (转折镜优先保留, 其余按镜序)
     per_arc: dict[str, list[str]] = {}
     for s in shots:
         sid = str(s["sid"])
@@ -533,7 +561,9 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
         if str((d.get("cam") or {}).get("kind")) not in NO_MOVE:
             per_arc.setdefault(aid, []).append(sid)
     for aid, sids in per_arc.items():
-        for sid in sids[MAX_MOVE_PER_ARC:]:
+        keep = _turn_sid.get(aid)
+        order = ([keep] + [x for x in sids if x != keep]) if keep in sids else sids
+        for sid in order[MAX_MOVE_PER_ARC:]:
             direct[sid]["cam"] = {"kind": "固定", "dir": "", "amp": "", "speed": ""}
             logger.info("[v3:direct] 弧 %s 运镜超额, %s 降级固定", aid, sid)
     _fix_adjacency(direct, shots)
@@ -565,6 +595,46 @@ def _fix_adjacency(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]
                 break
     if n:
         logger.info("[v3:direct] 相邻同景别确定性换档 %d 处", n)
+    return n
+
+
+def _turn_sids(shots: list[dict[str, Any]],
+               arc_of: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """案例弧 → 转折镜 sid (1213 戏眼优先吃运镜配额的基准表)。无转折行/非案例弧不进表。"""
+    out: dict[str, str] = {}
+    for aid, a in arc_of.items():
+        tn = turn_no(a)
+        if tn is None or not is_case_arc(a):
+            continue
+        for s in shots:
+            if str(s.get("arc_id") or "") == aid and not s.get("audio_muted") \
+                    and tn in (s.get("line_refs") or []):
+                out[aid] = str(s["sid"])
+                break
+    return out
+
+
+def _upgrade_turn_moves(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]],
+                        turn_sid: dict[str, str]) -> int:
+    """转折镜固定/待定且槽长合格 (MIN_MOVE_SLOT_S~10s) → 确定性升「推」(中幅慢速)。
+
+    1213 用户拍板「转折镜优先吃运镜配额」: 运镜只给主体状态改变的节拍镜 (1125 D),
+    而转折 = 全弧最强的状态改变 — 让它排配额第一位, LLM 忘了给也兜得住。槽长不合格
+    不强升 (幅度天花板=槽长, 4s 的推看不见), 记日志指回 ③ 拆行。返回升级数。"""
+    n = 0
+    for aid, sid in turn_sid.items():
+        d = direct.get(sid)
+        if not d or str((d.get("cam") or {}).get("kind")) not in NO_MOVE:
+            continue
+        s = next((x for x in shots if str(x["sid"]) == sid), None)
+        est = float((s or {}).get("est_s") or 0)
+        if not (MIN_MOVE_SLOT_S <= est <= 10.0):
+            logger.info("[v3:direct] 弧 %s 转折镜 %s 槽长 %.2fs 不在运镜窗 — 不强升"
+                        "(回③拆行后可运)", aid, sid, est)
+            continue
+        d["cam"] = {"kind": "推", "dir": "", "amp": "中", "speed": "慢"}
+        n += 1
+        logger.info("[v3:direct] 弧 %s 转折镜 %s 升运镜推 (戏眼优先吃配额)", aid, sid)
     return n
 
 
