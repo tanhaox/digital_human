@@ -424,7 +424,9 @@ function renderSide() {
   // 矛盾 UI。问题必须给解法 (1109 令): 运镜超限镜挂一键「改固定」。
   // 1222 补 (ep6 实锤: 18 镜废镜拦截零解法, 用户「这一步没走完」): 废镜族挂
   // ↻ 重掷 / ✏️ 去改, ≥2 镜挂一键批量重掷 — 解法钮与问题同排, 不再只报病不给药。
-  const blockers = Object.entries(D_ISSUES).filter(([k]) => k !== '弧级');
+  const blockers = Object.entries(D_ISSUES)
+    .filter(([k]) => k !== '弧级' && k !== '提示');
+  const advises = D_ISSUES['提示'] || [];   // 1223 实体同构警告级: 黄条不拦闸
   const isSlot = t => /运镜镜槽长/.test(t);
   const isDead = t => /废镜风险|人物在画|心理|结果词|雷同|添人/.test(t);
   const deadSids = [...new Set(blockers.filter(([, l]) => l.some(isDead)).map(([sid]) => sid))];
@@ -443,7 +445,13 @@ function renderSide() {
         return `<div class="ditem">${sid}: ${t}
            <button class="btn-fix" data-fixreroll="${sid}" title="重掷此镜四元组 (每镜一批 LLM, 不达标再 ✏️ 手改)">↻ 重掷</button>
            <button class="btn-fix" data-goto-edit="${sid}" title="跳到该镜行手改 (主体运动=事件槽, 写「主体+动作+起承」)">✏️ 去改</button></div>`;
-      }).join('')).join('');
+      }).join('')).join('')
+    + advises.map(t => {
+        const sid = (String(t).match(/^(s\d+):/) || [])[1] || '';
+        return `<div class="ditem adv">${esc(t)}${sid
+          ? ` <button class="btn-fix" data-fixreroll="${sid}" title="重掷此镜 (警告级, 不拦闸)">↻ 重掷</button>
+             <button class="btn-fix" data-goto-edit="${sid}" title="跳到该镜行手改">✏️ 去改</button>` : ''}</div>`;
+      }).join('');
   const rerollSid = async (sid, rounds) => {
     const r = await fetch(`${BASE}/direct/reroll`, { method: 'POST',
       headers: { 'Content-Type': 'application/json' },

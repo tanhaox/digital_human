@@ -20,6 +20,7 @@ from .beats import (
     adjacent_dup_issue,
     dead_shot_issue,
     drama_cols,
+    entity_ground_warnings,
     is_case_arc,
     mental_hits,
     offscreen_person_issue,
@@ -27,6 +28,14 @@ from .beats import (
     shot_beat,
     turn_no,
 )
+
+# 1223 预研拍板: 警告级通道 — 进右栏黄条不拦闸 (区别于 镜级/弧级)
+ADVISORY_KEY = "提示"
+
+
+def has_blockers(issues: dict[str, list[str]]) -> bool:
+    """镜级拦截判定 (唯一口径): 非 弧级/提示 才拦闸。"""
+    return any(k not in ("弧级", ADVISORY_KEY) for k in issues)
 
 logger = logging.getLogger(__name__)
 
@@ -294,6 +303,10 @@ def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]],
             _ep = offscreen_person_issue(d.get("motion"), s.get("keyframe_zh"), _arc_cast)
             if _ep:
                 iss.append(_ep)
+            # 1223 实体同构 (警告级, 预研拍板): motion 实体 ⊆ 画面句实体 — 不拦闸
+            _eg = entity_ground_warnings(d.get("motion"), s.get("keyframe_zh"), _arc_cast)
+            if _eg:
+                out.setdefault(ADVISORY_KEY, []).append(f"{sid}: {_eg[0]}")
             if (_prev is not None and not _prev.get("brand_card")
                     and str(_prev.get("arc_id") or "") == str(s.get("arc_id") or "")
                     and not s.get("audio_muted") and not _prev.get("audio_muted")):
@@ -501,19 +514,19 @@ def _llm_fill(shots: list[dict[str, Any]], arcs: list[dict[str, Any]],
             return b
 
         bad = _bad(got)
-        if any(k != "弧级" for k in bad):
+        if has_blockers(bad):
             logger.info("[v3:direct] 批 %s 不达标, 补投一次", batch[0]["sid"])
             try:
                 # 每镜最多带 2 条问题、每条 80 字 (废镜闸的解法在句子后半段, 截 40 字 = 只报病不给药)
                 fb = "; ".join(f"{k}: {' / '.join(str(x)[:80] for x in v[:2])}"
-                               for k, v in bad.items() if k != "弧级")
+                               for k, v in bad.items() if k not in ("弧级", ADVISORY_KEY))
                 raw2 = get_llm_service().chat(
                     _SYS, prompt_b + f"\n【上一版不达标: {fb}。整批重写。】",
                     model="pro", temperature=0.3,
                     response_format={"type": "json_object"}, tag="v3_direct")
                 got2 = {str(r.get("sid")): r
                         for r in (_parse_json(raw2).get("shots") or [])}
-                if not any(k != "弧级" for k in _bad(got2)):
+                if not has_blockers(_bad(got2)):
                     got = got2
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[v3:direct] 批补投失败 (沿用首版): %s", exc)
@@ -718,7 +731,7 @@ def finalize(doc: dict[str, Any]) -> dict[str, Any]:
     shots = v3.get("shots") or []
     direct = v3.get("direct") or {}
     issues = v3.get("direct_issues") or {}
-    if any(k != "弧级" for k in issues) or len(direct) < len(shots):
+    if has_blockers(issues) or len(direct) < len(shots):
         raise SystemExit("导演未达标 — 先清镜级问题并填满 34 镜再放行")
     # 批4 事件槽强闸: keyframe_en 缺 **或 motion_en 缺** (非品牌) → 入补译批,
     # 不再静默漏译 (motion_en = 事件槽唯一源, 空 = 渲染 JSON 残废)

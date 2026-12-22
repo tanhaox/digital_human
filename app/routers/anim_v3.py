@@ -611,7 +611,7 @@ def v3_direct_save(book_id: str, ep: int, body: DirectSaveBody):
                                     live=_live_direct(merged))
         v3["direct"] = merged
         v3["direct_issues"] = issues
-        blocking = any(k != "弧级" for k in issues)
+        blocking = v3_direct.has_blockers(issues)   # 1223: 提示级不拦闸
         v3.setdefault("gates", {})["direct"] = not blocking and len(merged) >= len(shots)
         from app.services.anim_pipeline import shots as shots_mod
         shots_mod.save(doc)

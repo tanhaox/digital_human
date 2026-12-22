@@ -97,6 +97,8 @@ select:disabled { opacity:.45; }
 .gold-t { color:var(--gold); }
 .ditem { color:var(--bad-t); font-size:12.8px; padding:4px 0 4px 10px;
          border-left:2px solid var(--bad-t); margin:4px 0; }
+/* 1223: 提示级 (实体同构警告) — 黄条不拦闸 */
+.ditem.adv { color:var(--warn-t); border-left-color:var(--warn-t); }
 .specs { font-size:13.5px; color:var(--dim); margin:6px 0 0; padding-left:18px; }
 .specs li { margin:3px 0; }
 details > summary { cursor:pointer; font-weight:700; font-size:14px; }

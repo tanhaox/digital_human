@@ -376,9 +376,39 @@ def test_offscreen_person_rule():
     assert B.offscreen_person_issue("手机屏幕亮起，光照亮桌面", kf_belt) is None
     # 卡名常无人体词 (柯维/老谭): cast 原词上桌 = 画面有人; cast 缺失则仍拦
     kf_named = "全景地铁车厢，柯维坐在车门边的座位上"
+    assert B.entity_ground_warnings("他攥紧拳砸在扶手上", kf_named, ["史蒂芬·柯维"]) == []
     assert B.offscreen_person_issue("他攥紧拳砸在扶手上", kf_named, ["史蒂芬·柯维"]) is None
     assert B.offscreen_person_issue("他攥紧拳砸在扶手上", kf_named) \
         == B.EMPTY_SHOT_PERSON_MSG
+
+
+def test_entity_ground_warnings():
+    """1223 实体同构 (警告级, 预研拍板): motion 实体 ⊆ 画面句实体 — 物件添类盲区。"""
+    kf_office = "大场景俯瞰深夜办公室，整层楼只亮着长桌一端的三盏台灯，观众替身·男坐在台灯下"
+    # ep6 s1 稿纸实锤: 画面句没有稿纸, motion 凭空推一叠 → 报 (实体闸独有捕获)
+    w = B.entity_ground_warnings("他双手把一叠改过的稿纸用力推向桌子对面", kf_office)
+    assert w and "稿纸" in w[0] and "警告级" in w[0]
+    # 实体上桌 → 不报 (1222 实拍收敛路径: ③ 把实体写进画面句即合法)
+    kf2 = kf_office + "，他双手把一叠稿纸按在桌上"
+    assert B.entity_ground_warnings("他双手把一叠稿纸用力推向桌子对面", kf2) == []
+    # 衍生微实体豁免 (水珠/影子/缝隙 — 画面实体的自然视觉后果)
+    assert B.entity_ground_warnings("杯壁的水珠缓缓滑下，积成一道水痕", "桌上立着一只杯子") == []
+    # 材质属性词豁免 (胶木手柄: 手柄实体已在画面, 胶木是它的材质; 向下扳=方位介词+动词)
+    assert B.entity_ground_warnings("他握住方向杆的胶木手柄向下扳", "他右手握住方向杆的手柄") == []
+    # 人称泛称: 画面有人 = 指代画面人 (少年=柯维儿子 措辞漂移不报)
+    assert B.entity_ground_warnings("少年拎着手套走到网前",
+                                    "柯维儿子拎着棒球手套站在投球练习网前的场边") == []
+    # 干净句不报 (ep1-6 实测残渣类: 动词/副词/拟声/量词/跨词切片)
+    assert B.entity_ground_warnings(
+        "史蒂芬·柯维静立于巨岩旁，右手缓缓抬起轻触书脊，随后垂手站稳",
+        "开阔山地岩石台地，一本深色布面精装书直立在巨岩上，书脊厚重朝外，史蒂芬·柯维站在岩台旁") == []
+    assert B.entity_ground_warnings(
+        "长板一端被大砝码压得低垂触地，另一端高高翘起，板身在微风中轻轻颤动后停稳",
+        "山坡草地上的木质跷跷板，长板架在石砌支点上，两端各悬一只铸铁砝码") == []
+    # 空镜场景上下文微添 (轨道) → 报 (预研实测的 1.1% 硬误伤, 警告级噪音可忍)
+    assert B.entity_ground_warnings(
+        "他背对轨道转身，抬起双手按住胸口",
+        "观众替身·男站在老式火车站台黄色安全线内侧") != []
 
 
 def test_back_close_rule():

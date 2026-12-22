@@ -273,6 +273,25 @@ def test_direct_save_keeps_drama_fields(monkeypatch):
     assert d2["task"] == "施加压力" and d2["performance"] == _act and r2["gate"] is True
 
 
+def test_direct_save_entity_advisory_non_blocking(monkeypatch):
+    """1223 实体同构警告级: 进「提示」通道, 右栏黄条但不拦闸 (预研拍板)。"""
+    _s1 = _shot("s1", [5])
+    _s1["keyframe_zh"] += "，柯维坐在过道边的座椅上"   # 画面有人: 添人/废镜闸不掺和, 纯测实体通道
+    doc = {"v3": {"lines": _lines(), "arcs": [_arc(case=False)], "shots": [_s1],
+                  "direct": {"s1": {"size": "中景", "cam": dict(_FIXED),
+                                    "task": "推进动作", "motion": "他抬手合上笔记本",
+                                    "performance": "", "light": "x"}}}}
+    _patch_router(monkeypatch, doc)
+    # 画面句 (地铁车厢) 没有稿纸/桌子 → motion 添实体 → 提示
+    r = anim_v3.v3_direct_save("b", 1, anim_v3.DirectSaveBody(direct={"s1": {
+        "size": "中景", "cam": dict(_FIXED),
+        "motion": "他双手按住桌上一叠稿纸，把它推向对面，随后收回手坐直",
+        "light": "x", "task": "推进动作"}}))
+    assert any("实体同构" in m for m in r["issues"].get("提示", []))
+    assert "s1" not in r["issues"]            # 不占镜级 → 不拦闸
+    assert r["gate"] is True
+
+
 def test_direct_save_without_case_arc_needs_no_task(monkeypatch):
     """存量形 (弧无 beats, 旧条目无 task): 手改保存不因缺 task 拦闸。"""
     doc = {"v3": {"lines": _lines(), "arcs": [_arc(case=False)], "shots": [_shot("s1", [5])],
