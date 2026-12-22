@@ -171,12 +171,13 @@ def v3_triage_get(book_id: str, ep: int):
     try:
         doc = _load_v3_doc(book_title, ep)
     except FileNotFoundError:
-        return {"lines": [], "cards": [], "gates": {}, "triaged": False}
+        return {"lines": [], "cards": [], "gates": {}, "triaged": False, "llm_failed": ""}
     v3 = doc.get("v3") or {}
     return {"lines": v3.get("lines") or [], "cards": v3.get("cards") or [],
             "gates": v3_pipeline.gates_view(doc),
             "triaged": bool(v3.get("lines")),
-            "edited": bool(v3.get("lines_edited"))}   # ① 页有手改 — 重新分诊会覆盖
+            "edited": bool(v3.get("lines_edited")),   # ① 页有手改 — 重新分诊会覆盖
+            "llm_failed": str(v3.get("llm_failed") or "")}  # 1222 三刀: LLM 层降级红条
 
 
 class TriageSaveBody(BaseModel):

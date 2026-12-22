@@ -25,6 +25,13 @@ async function refresh() {
   LINES = d.lines || [];
   const st = await (await fetch(`${BASE}/state`)).json();
   $('sub').textContent = `${st.book_title} · 第${st.ep}集`;
+  // 1222 三刀: LLM 层静默降级红条 (ep6 实锤: 全 unknown 流到 ② 死路)
+  const w = $('llmwarn');
+  if (d.llm_failed) {
+    w.hidden = false;
+    w.innerHTML = `<b>⚠️ LLM 语态标注失败</b> — 全稿退「未分诊」, ② 立意必死路。` +
+      `点「🩺 重新分诊」重跑即可 (无需手补), 详情: ${esc(d.llm_failed)}`;
+  } else w.hidden = true;
   const nb = LINES.filter(l => l.flag?.level === 'block').length;
   const nw = LINES.filter(l => l.flag?.level === 'warn').length;
   const ns = LINES.filter(l => (l.suggs || []).length).length;

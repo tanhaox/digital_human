@@ -1,4 +1,6 @@
 /* v3 分诊页样式 (外置: CSP style-src 'self' 禁内联) */
+.llmwarn { margin:8px 0; padding:10px 14px; border-radius:10px; font-size:13.5px; line-height:1.55;
+  background:rgba(110,32,32,.16); border:1px solid var(--bad-t); color:var(--bad-t); }
 .bar { display:flex; gap:10px; align-items:baseline; margin:0 0 8px; flex-wrap:wrap; }
 .doclist { border:1px solid var(--line); border-radius:10px; overflow:hidden; }
 .docline { display:grid; grid-template-columns:52px 88px minmax(300px,1fr) auto;

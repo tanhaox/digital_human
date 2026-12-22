@@ -532,7 +532,9 @@ def run(job: dict[str, Any]) -> None:
 
     mods = merge_narr_modules(modules_of(lines))
     if not mods:
-        raise SystemExit("无有效语态行 — 回 ① 分诊页补标语态")
+        raise SystemExit(
+            "全稿无有效语态行 — 多为 ① 分诊时 LLM 标注失败静默降级 (① 页顶应有红条)。"
+            "回 ① 点「重新分诊」重跑即可, 无需手补")
     arcs = build_skeleton(mods)
 
     job["progress"] = {"done": 0, "total": 1, "current": "LLM 立意创作中"}

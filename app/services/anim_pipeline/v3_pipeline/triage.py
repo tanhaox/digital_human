@@ -249,6 +249,9 @@ def run(job: dict[str, Any]) -> None:
         lines.append(ln)
 
     # LLM 层 (语态 + 补充建议); 失败退确定性层继续 (标注 unknown 由人闸补)
+    # 1222 三刀: 失败不再纯静默 — flag 进 job.result + 落盘 v3.llm_failed,
+    # ① 页顶亮红条 (1222 ep6 实锤: LLM 层静默降级 → 89 行全 unknown → ② 死路)
+    llm_failed = ""
     try:
         job["progress"] = {"done": 0, "total": 1, "current": "LLM 标注中"}
         marked = llm_triage(lines)
@@ -269,13 +272,14 @@ def run(job: dict[str, Any]) -> None:
                     ln["suggs"].append(_sug)
         logger.info("[v3:triage] LLM 标注 %d 行 ✓", len(marked))
     except Exception as exc:  # noqa: BLE001 — LLM 失败退确定性层, 人闸补 unknown
+        llm_failed = str(exc)[:200]
         logger.warning("[v3:triage] LLM 标注失败 (退确定性层): %s", exc)
 
     det_list_hint(lines)
     _stripped = strip_inline_markers(lines)
     blocks = sum(1 for ln in lines if ln["flag"] and ln["flag"]["level"] == "block")
     job["result"] = {"lines": len(lines), "blocks": blocks, "routed": len(cards),
-                     "stripped_markers": _stripped}
+                     "stripped_markers": _stripped, "llm_failed": llm_failed}
 
     # 落盘: 只写 v3 命名空间 (doc 不存在则建壳)
     doc = shots_mod.load_doc(book_title, job["ep"]) if shots_mod.shots_path(book_title, job["ep"]).exists() else \
@@ -284,6 +288,7 @@ def run(job: dict[str, Any]) -> None:
     doc["v3"]["lines"] = lines
     doc["v3"]["cards"] = cards
     doc["v3"].setdefault("gates", {})
+    doc["v3"]["llm_failed"] = llm_failed   # 1222 三刀: 成功覆空 → ① 页红条自清
     # 分诊闸: 无未处置 block 即开
     doc["v3"]["gates"]["triage"] = blocks == 0
     doc["v3"]["triage_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
