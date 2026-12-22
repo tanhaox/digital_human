@@ -269,6 +269,34 @@ def _person_named(m: str, names: Any) -> bool:
     return False
 
 
+# 1223 补 (ep6 s37 实锤: 空镜掷后 motion 写「他拿起滴管」— 废镜闸只查「有没有动作」,
+# 添人动作也是动作 → 漏网; 视频将自由发挥冒路人, 1109 同律)。判据与选角卡无关
+# (s26 的「父亲」/s52 的「一只手」都不在 cast 里): 画面句无人体词而运动句有 → 添人。
+_KF_PERSON_RE = re.compile(
+    r"人|人影|身影|剪影|背影|手|腕|臂|掌|拳|肘|肩|胸|腰|腿|脚|膝|脸|头发|袖|他|她|替身")
+_MOTION_PERSON_RE = re.compile(
+    r"他|她|人影|路人|身影|剪影|手|腕|臂|掌|拳|肘|肩|胸|腰|腿|脚|膝|脸|替身|男子|女子|男人|女人")
+_MOTION_OBJ_PART_RE = re.compile(r"机械臂|机械手|机器人|手机|椅脚|桌腿|车头|车尾|摇头|回头")
+
+EMPTY_SHOT_PERSON_MSG = ("空镜添人: 画面句没有人物, 运动句不得出现人/人体 (他/她/一只手探入…) — "
+                         "视频会自由发挥冒出路人 (1109 实锤); 写画面内已有实体的物件事件, "
+                         "或回 ③ 改画面句把人写上桌")
+
+
+def offscreen_person_issue(motion: Any, keyframe_zh: Any,
+                           cast: Any = ()) -> str | None:
+    """空镜添人闸 (④ validate / 重掷 / 生成 _bad 同闸): 画面句无人物而运动句有 → 问题文案。
+
+    「画面句有人」= 人体词 (含局部: 一只手/背影/人物只露一截手腕) 或 cast 卡名上桌
+    (全词或名段 — 卡名常无人体词: 柯维/老谭, 画面句也常只写短名)。
+    物件部件 (椅脚/桌腿/机械臂/手机) 先挖掉再判, 不当人体词误伤。"""
+    kf = str(keyframe_zh or "")
+    if _KF_PERSON_RE.search(kf) or _person_named(kf, cast):
+        return None
+    m = _MOTION_OBJ_PART_RE.sub("◇", str(motion or ""))
+    return EMPTY_SHOT_PERSON_MSG if _MOTION_PERSON_RE.search(m) else None
+
+
 # ── 相邻镜雷同闸 (1125 实锤 ep4: s40/s41 两镜「双手扶梯仰头望向墙顶」只换景别;
 # s9/s10「静立于黄线之后」) — 事件槽的公共片段含眼神/站姿类动词且 ≥6 字 = 同一个动作演两遍。
 _DUP_VERB_RE = re.compile(r"望|看|目光|眼神|立|坐|站|停|靠|扶")

@@ -426,12 +426,12 @@ function renderSide() {
   // ↻ 重掷 / ✏️ 去改, ≥2 镜挂一键批量重掷 — 解法钮与问题同排, 不再只报病不给药。
   const blockers = Object.entries(D_ISSUES).filter(([k]) => k !== '弧级');
   const isSlot = t => /运镜镜槽长/.test(t);
-  const isDead = t => /废镜风险|人物在画|心理|结果词|雷同/.test(t);
+  const isDead = t => /废镜风险|人物在画|心理|结果词|雷同|添人/.test(t);
   const deadSids = [...new Set(blockers.filter(([, l]) => l.some(isDead)).map(([sid]) => sid))];
   $('dissues').innerHTML =
     (deadSids.length >= 2
       ? `<div class="ditem"><button class="btn-fix" id="fix-all-dead">⚡ 一键重掷废镜 ${deadSids.length} 镜</button>` +
-        `<span class="note"> 逐镜重掷 (每镜一批 LLM, 约 ${deadSids.length * 15}s) — 完成自动复检, 清不掉的镜再 ✏️ 手改</span></div>` : '')
+        `<span class="note"> 逐镜连掷至清 (每镜至多 3 掷, 约 ${deadSids.length * 30}s) — 完成自动复检, 残留再 ✏️ 手改</span></div>` : '')
     + (q.sameAdj
       ? `<div class="ditem">相邻镜景别相同 ${q.sameAdj} 处 — 每镜与上一镜至少换一档</div>` : '')
     + blockers.map(([sid, lst]) => lst.map(t => {
@@ -444,10 +444,10 @@ function renderSide() {
            <button class="btn-fix" data-fixreroll="${sid}" title="重掷此镜四元组 (每镜一批 LLM, 不达标再 ✏️ 手改)">↻ 重掷</button>
            <button class="btn-fix" data-goto-edit="${sid}" title="跳到该镜行手改 (主体运动=事件槽, 写「主体+动作+起承」)">✏️ 去改</button></div>`;
       }).join('')).join('');
-  const rerollSid = async sid => {
+  const rerollSid = async (sid, rounds) => {
     const r = await fetch(`${BASE}/direct/reroll`, { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sid }) });
+      body: JSON.stringify({ sid, rounds: rounds || 1 }) });
     if (!r.ok) throw new Error((await r.json()).detail || sid);
     return r.json();
   };
@@ -474,13 +474,18 @@ function renderSide() {
   if (fad) fad.onclick = async () => {
     if (DIRTY.size) await saveDirect();          // 未保存改动先落盘 (重掷会 boot 覆盖本地态)
     fad.disabled = true;
-    let okN = 0;
+    // 1223: 每镜连掷至清 (服务端 rounds=3, 清零提前停) — 一把收敛, 不再 18→8→3→2 点四轮
+    let residual = [];
     for (let i = 0; i < deadSids.length; i++) {
-      fad.textContent = `⏳ 重掷中 ${i + 1}/${deadSids.length}…`;
-      try { await rerollSid(deadSids[i]); okN++; }
-      catch (e) { toast(`${deadSids[i]} 重掷失败: ${e.message}`); }
+      fad.textContent = `⏳ 连掷中 ${i + 1}/${deadSids.length}…`;
+      try {
+        const r = await rerollSid(deadSids[i], 3);
+        if ((r.issues || {})[deadSids[i]]?.length) residual.push(deadSids[i]);
+      } catch (e) { toast(`${deadSids[i]} 重掷失败: ${e.message}`); residual.push(deadSids[i]); }
     }
-    toast(`⚡ 批量重掷完成 ${okN}/${deadSids.length} — 复检中…`);
+    toast(residual.length
+      ? `⚡ 掷完 — ${residual.length} 镜连掷 3 轮未清 (${residual.join('/')}) — ✏️ 手改`
+      : `⚡ 全部收敛 ✓ (${deadSids.length} 镜)`);
     await boot();
   };
   $('dissues').querySelectorAll('[data-fixcam]').forEach(b => {

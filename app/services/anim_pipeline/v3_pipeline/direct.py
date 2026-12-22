@@ -22,6 +22,7 @@ from .beats import (
     drama_cols,
     is_case_arc,
     mental_hits,
+    offscreen_person_issue,
     person_subjects,
     shot_beat,
     turn_no,
@@ -284,11 +285,15 @@ def validate(direct: dict[str, dict[str, Any]], shots: list[dict[str, Any]],
         # 品牌镜豁免 (冻结资产直通, 事件槽不进渲染 — 同空事件槽闸/案例闸口径; ep4 s13/s50
         # 品牌镜被误报废镜实锤)
         if live and not s.get("brand_card"):
+            _arc_cast = (arc_of.get(str(s.get("arc_id") or "")) or {}).get("cast") or []
             _dead = dead_shot_issue(d.get("motion"), person_subjects(
-                s.get("keyframe_zh"),
-                (arc_of.get(str(s.get("arc_id") or "")) or {}).get("cast") or []))
+                s.get("keyframe_zh"), _arc_cast))
             if _dead:
                 iss.append(_dead)
+            # 1223 空镜添人闸 (ep6 s37 实锤): 画面句无人, motion 写「他拿起滴管」
+            _ep = offscreen_person_issue(d.get("motion"), s.get("keyframe_zh"), _arc_cast)
+            if _ep:
+                iss.append(_ep)
             if (_prev is not None and not _prev.get("brand_card")
                     and str(_prev.get("arc_id") or "") == str(s.get("arc_id") or "")
                     and not s.get("audio_muted") and not _prev.get("audio_muted")):

@@ -621,11 +621,14 @@ def v3_direct_save(book_id: str, ep: int, body: DirectSaveBody):
 
 class DirectRerollBody(BaseModel):
     sid: str
+    rounds: int = 1   # 1223: 一键收敛 — 该镜连掷至自身拦截清零 (夹 [1,4]); 单镜 ↻ 默认 1
 
 
 @router.post("/ep/{book_id}/{ep}/direct/reroll")
 def v3_direct_reroll(book_id: str, ep: int, body: DirectRerollBody):
-    """④ 单镜重掷: 只重生成该镜四元组 (一镜一批, 便宜), 固化执行参数后返回。"""
+    """④ 单镜重掷: 只重生成该镜四元组 (一镜一批, 便宜), 固化执行参数后返回。
+    1223: rounds>1 时连掷 — 每掷完即复检该镜, 清零提前停 (ep6 实锤: 单掷收敛率
+    ~55%, 18 镜要点 4 轮; 连掷 3 轮一把收干净, 只译终版不重复烧翻译)。"""
     from app.services.anim_pipeline.v3_pipeline import direct as v3_direct
     try:
         book_id, book_title = anim_service.resolve_ep(book_id, ep)
@@ -636,21 +639,28 @@ def v3_direct_reroll(book_id: str, ep: int, body: DirectRerollBody):
         doc = _load_v3_doc(book_title, ep)
         v3 = doc.setdefault("v3", {})
         shots = v3.get("shots") or []
-        d = v3_direct.reroll_one(shots, v3.get("arcs") or [], body.sid,
-                                 line_of={ln["no"]: ln for ln in (v3.get("lines") or [])})
-        if not d:
-            raise HTTPException(status_code=422, detail=f"镜不存在或未产出: {body.sid}")
-        for k in ("steps", "station", "clause"):
-            d.pop(k, None)
-        merged = dict(v3.get("direct") or {})
-        merged[body.sid] = d
-        v3_direct.clamp_move_slots(merged, shots)   # 1109: 单镜重掷同守 10s 物理限
-        v3["direct"] = merged
-        # 1125: 单镜重掷同守相邻景别 — 批跑末尾的确定性换档 (direct._fix_adjacency)
-        # 单镜路此前漏了: 重掷镜只看自己, 掷完与前一镜同景别 (ep4 s14/s17/s24/s47 实锤)
-        v3_direct._fix_adjacency(merged, shots)
-        # 批5: 重掷后单镜重译 — 新四元组的 motion/light 需要新 motion_en/light_en
-        # (旧态覆盖 entry 丢 motion_en 且无恢复通道, 批4 empty_motion 闸拦死)
+        _line_of = {ln["no"]: ln for ln in (v3.get("lines") or [])}
+        _arcs = v3.get("arcs") or []
+        rounds = max(1, min(4, int(body.rounds or 1)))
+        d = None
+        merged: dict[str, Any] = {}
+        for _attempt in range(rounds):
+            d = v3_direct.reroll_one(shots, _arcs, body.sid, line_of=_line_of)
+            if not d:
+                raise HTTPException(status_code=422, detail=f"镜不存在或未产出: {body.sid}")
+            for k in ("steps", "station", "clause"):
+                d.pop(k, None)
+            merged = dict(v3.get("direct") or {})
+            merged[body.sid] = d
+            v3_direct.clamp_move_slots(merged, shots)   # 1109: 单镜重掷同守 10s 物理限
+            v3["direct"] = merged
+            # 1125: 单镜重掷同守相邻景别 — 批跑末尾的确定性换档 (direct._fix_adjacency)
+            # 单镜路此前漏了: 重掷镜只看自己, 掷完与前一镜同景别 (ep4 s14/s17/s24/s47 实锤)
+            v3_direct._fix_adjacency(merged, shots)
+            _issues = v3_direct.validate(merged, shots, _arcs, live=True)
+            if not _issues.get(body.sid):
+                break               # 该镜已清零 — 后续轮省掉
+        # 批5: 重掷后单镜重译 — 只译终版 (轮内不重复烧翻译)
         from app.services.anim_pipeline.v3_pipeline.redo import retranslate
         retranslate(doc, [body.sid])
         d["steps"] = v3_direct.steps_for(next(s for s in shots if s["sid"] == body.sid))
@@ -661,7 +671,8 @@ def v3_direct_reroll(book_id: str, ep: int, body: DirectRerollBody):
                                                  live=_live_direct(merged))
         from app.services.anim_pipeline import shots as shots_mod
         shots_mod.save(doc)
-    return {"sid": body.sid, "direct": d, "issues": v3["direct_issues"]}
+    return {"sid": body.sid, "direct": d, "issues": v3["direct_issues"],
+            "rounds": _attempt + 1}
 
 
 class RetranslateBody(BaseModel):

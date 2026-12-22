@@ -355,6 +355,32 @@ def test_dead_shot_person_in_frame_needs_the_person_to_act():
     assert B.person_subjects(None, man) == []
 
 
+def test_offscreen_person_rule():
+    """1223 空镜添人闸 (ep6 s37 实锤: 画面句无人, 掷后 motion 写「他拿起滴管」
+    — 废镜闸只查「有没有动作」漏网, 视频冒路人)。"""
+    # 空镜 (画面句无人体词) + motion 添人 → 拦, 且报病给药
+    kf = "全景玻璃鱼缸置于明亮房间一角，一条鱼在水中游动，滴管与营养液瓶整齐摆放在鱼缸旁。"
+    assert B.offscreen_person_issue("他拿起滴管探入鱼缸水面，随后直起身", kf) \
+        == B.EMPTY_SHOT_PERSON_MSG
+    assert "冒出路人" in B.EMPTY_SHOT_PERSON_MSG
+    # 空镜 + 纯物件事件 → 放行
+    assert B.offscreen_person_issue("一滴营养液从滴管尖端坠落，淡绿在水中晕开", kf) is None
+    # 画面句有人 (含局部: 画外伸入的一只手/人物只露一截手腕) → 不拦 (忠实于画面)
+    kf_hand = "大厅中央一台黄铜存款机，摇柄正被一只从画面外伸入的手缓缓摇动，人物只露一截手腕"
+    assert B.offscreen_person_issue("一只手腕从画面外探入，缓缓摇动摇柄", kf_hand) is None
+    # 物件部件不误伤: 椅脚 / 机械臂 / 手机 先挖掉再判
+    kf_chair = "空旷会议室一角，一把椅子刚被挪动，地面拖出两道弧线"
+    assert B.offscreen_person_issue("椅脚擦着地面拖出最后一段弧线", kf_chair) is None
+    kf_belt = "传送带向前送动，包裹整齐排列"
+    assert B.offscreen_person_issue("前景机械臂依次下探对准包裹", kf_belt) is None
+    assert B.offscreen_person_issue("手机屏幕亮起，光照亮桌面", kf_belt) is None
+    # 卡名常无人体词 (柯维/老谭): cast 原词上桌 = 画面有人; cast 缺失则仍拦
+    kf_named = "全景地铁车厢，柯维坐在车门边的座位上"
+    assert B.offscreen_person_issue("他攥紧拳砸在扶手上", kf_named, ["史蒂芬·柯维"]) is None
+    assert B.offscreen_person_issue("他攥紧拳砸在扶手上", kf_named) \
+        == B.EMPTY_SHOT_PERSON_MSG
+
+
 def test_back_close_rule():
     """背影近景闸 (ep4 s11 实锤: 近景+背对+外观锚要脸 = 同角色画成两个, 跨 6 个进程
     26 张仅 2 张单人; 同弧背影全景 s9 张张单人)。只认画面句: 背影词 + 句首近景档。"""

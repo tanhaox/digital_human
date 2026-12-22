@@ -193,6 +193,9 @@ def test_llm_fill_clean_batch_single_call(monkeypatch):
     seen: list = []
     _llm(monkeypatch, [rows], seen)
     shots = [_shot("s1", [1, 3]), _shot("s2", [5])]
+    # 1223 空镜添人闸: 运动句带人 → 画面句也得有人 (闸后补的夹具口径)
+    shots[0]["keyframe_zh"] += "，柯维扶着过道边的座椅靠背"
+    shots[1]["keyframe_zh"] += "，一个男人抱着孩子在车门边"
     vd._llm_fill(shots, [_arc()], {}, line_of={ln["no"]: ln for ln in _lines()})
     assert len(seen) == 1
 
@@ -204,6 +207,7 @@ def test_llm_fill_retries_on_mental_performance(monkeypatch):
                        [_row("s2", "近景", task="改变情绪",
                              perf="柯维攥紧拳砸在座椅扶手上，起身走向车门", motion="x")]], seen)
     shots = [_shot("s2", [5])]
+    shots[0]["keyframe_zh"] += "，柯维攥着扶手坐在车门边"   # 1223 空镜添人闸: 画面句须有人
     direct = vd._llm_fill(shots, [_arc()], {}, line_of={ln["no"]: ln for ln in _lines()})
     assert len(seen) == 2 and "表演含心理/结果词 (愤怒/同情)" in seen[1][1]
     assert direct["s2"]["motion"] == "柯维攥紧拳砸在座椅扶手上，起身走向车门"
@@ -243,10 +247,12 @@ def _patch_router(monkeypatch, doc):
 
 
 def test_direct_save_keeps_drama_fields(monkeypatch):
-    doc = {"v3": {"lines": _lines(), "arcs": [_arc()], "shots": [_shot("s1", [5])],
-                 "direct": {"s1": dict(_d("近景", task="改变情绪", motion="手收紧",
-                                          performance="手收紧", beat="转折"),
-                                       motion_en="hand tightens", light_en="ceiling light")}}}
+    _s1 = _shot("s1", [5])
+    _s1["keyframe_zh"] += "，柯维坐在过道边的座椅上"   # 1223 空镜添人闸: 画面句须有人
+    doc = {"v3": {"lines": _lines(), "arcs": [_arc()], "shots": [_s1],
+                  "direct": {"s1": dict(_d("近景", task="改变情绪", motion="手收紧",
+                                           performance="手收紧", beat="转折"),
+                                        motion_en="hand tightens", light_en="ceiling light")}}}
     _patch_router(monkeypatch, doc)
     body = anim_v3.DirectSaveBody(direct={"s1": {
         "size": "中景", "cam": dict(_PUSH), "motion": "柯维愣住", "light": "车厢顶灯冷白"}})
@@ -431,6 +437,7 @@ def test_llm_fill_retries_on_dead_shot_with_actionable_feedback(monkeypatch):
                              perf="柯维静坐在座位上，衣角被风掀动", motion="x")],
                        [_row("s2", "近景", task="改变情绪", perf=_good, motion="x")]], seen)
     shots = [_shot("s2", [5])]
+    shots[0]["keyframe_zh"] += "，柯维坐在过道边的座位上"   # 1223 空镜添人闸: 画面句须有人
     direct = vd._llm_fill(shots, [_arc()], {}, line_of={ln["no"]: ln for ln in _lines()})
     assert len(seen) == 2
     assert "废镜风险" in seen[1][1] and "看得见的动作" in seen[1][1]
