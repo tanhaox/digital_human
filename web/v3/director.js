@@ -422,16 +422,67 @@ function renderSide() {
   // 1109 修 (⑤ 不亮实锤): direct_issues (槽长超限等拦截项) 此前只活在保存
   // toast 的 3.5 秒里, 页面零渲染 + gatecard 只看景别节奏 → 「达标却闸关」
   // 矛盾 UI。问题必须给解法 (1109 令): 运镜超限镜挂一键「改固定」。
+  // 1222 补 (ep6 实锤: 18 镜废镜拦截零解法, 用户「这一步没走完」): 废镜族挂
+  // ↻ 重掷 / ✏️ 去改, ≥2 镜挂一键批量重掷 — 解法钮与问题同排, 不再只报病不给药。
   const blockers = Object.entries(D_ISSUES).filter(([k]) => k !== '弧级');
+  const isSlot = t => /运镜镜槽长/.test(t);
+  const isDead = t => /废镜风险|人物在画|心理|结果词|雷同/.test(t);
+  const deadSids = [...new Set(blockers.filter(([, l]) => l.some(isDead)).map(([sid]) => sid))];
   $('dissues').innerHTML =
-    (q.sameAdj
+    (deadSids.length >= 2
+      ? `<div class="ditem"><button class="btn-fix" id="fix-all-dead">⚡ 一键重掷废镜 ${deadSids.length} 镜</button>` +
+        `<span class="note"> 逐镜重掷 (每镜一批 LLM, 约 ${deadSids.length * 15}s) — 完成自动复检, 清不掉的镜再 ✏️ 手改</span></div>` : '')
+    + (q.sameAdj
       ? `<div class="ditem">相邻镜景别相同 ${q.sameAdj} 处 — 每镜与上一镜至少换一档</div>` : '')
     + blockers.map(([sid, lst]) => lst.map(t => {
-        const ov = /运镜镜槽长/.test(t);
-        return `<div class="ditem">${sid}: ${t}${ov
-          ? ` <button class="btn-fix" data-fixcam="${sid}" title="运镜改固定镜 (固定镜走 r2v 工位, 可超 10s) — 一键改+保存">⚡ 改固定</button>
-             <button class="btn-fix" data-goto3="${sid}" title="槽长=口播行长度, 只有 ③ 页能拆 → 跳回 ③ 点「⚡ 一键拆行」">↩ 回③拆行</button>` : ''}</div>`;
+        if (isSlot(t)) {
+          return `<div class="ditem">${sid}: ${t}
+             <button class="btn-fix" data-fixcam="${sid}" title="运镜改固定镜 (固定镜走 r2v 工位, 可超 10s) — 一键改+保存">⚡ 改固定</button>
+             <button class="btn-fix" data-goto3="${sid}" title="槽长=口播行长度, 只有 ③ 页能拆 → 跳回 ③ 点「⚡ 一键拆行」">↩ 回③拆行</button></div>`;
+        }
+        return `<div class="ditem">${sid}: ${t}
+           <button class="btn-fix" data-fixreroll="${sid}" title="重掷此镜四元组 (每镜一批 LLM, 不达标再 ✏️ 手改)">↻ 重掷</button>
+           <button class="btn-fix" data-goto-edit="${sid}" title="跳到该镜行手改 (主体运动=事件槽, 写「主体+动作+起承」)">✏️ 去改</button></div>`;
       }).join('')).join('');
+  const rerollSid = async sid => {
+    const r = await fetch(`${BASE}/direct/reroll`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sid }) });
+    if (!r.ok) throw new Error((await r.json()).detail || sid);
+    return r.json();
+  };
+  $('dissues').querySelectorAll('[data-fixreroll]').forEach(b => {
+    b.onclick = async () => {
+      const sid = b.dataset.fixreroll;
+      b.disabled = true; b.textContent = '⏳';
+      try {
+        await rerollSid(sid);
+        toast(`✓ ${sid} 已重掷`); await boot();
+      } catch (e) { toast('重掷失败: ' + e.message); b.disabled = false; b.textContent = '↻ 重掷'; }
+    };
+  });
+  $('dissues').querySelectorAll('[data-goto-edit]').forEach(b => {
+    b.onclick = () => {
+      const row = document.querySelector(`.row[data-sid="${CSS.escape(b.dataset.gotoEdit)}"]`);
+      if (!row) return;
+      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const inp = row.querySelector('input[data-k="motion"]');
+      if (inp) { inp.focus(); inp.select(); }
+    };
+  });
+  const fad = $('dissues').querySelector('#fix-all-dead');
+  if (fad) fad.onclick = async () => {
+    if (DIRTY.size) await saveDirect();          // 未保存改动先落盘 (重掷会 boot 覆盖本地态)
+    fad.disabled = true;
+    let okN = 0;
+    for (let i = 0; i < deadSids.length; i++) {
+      fad.textContent = `⏳ 重掷中 ${i + 1}/${deadSids.length}…`;
+      try { await rerollSid(deadSids[i]); okN++; }
+      catch (e) { toast(`${deadSids[i]} 重掷失败: ${e.message}`); }
+    }
+    toast(`⚡ 批量重掷完成 ${okN}/${deadSids.length} — 复检中…`);
+    await boot();
+  };
   $('dissues').querySelectorAll('[data-fixcam]').forEach(b => {
     b.onclick = async () => {
       const sid = b.dataset.fixcam;
@@ -460,12 +511,19 @@ function renderSide() {
   }
   box.className = 'card gatebar' + (ok ? ' on' : '');
   const nFilled = SHOTS.filter(s => STATE[s.sid] && STATE[s.sid].filled).length;
+  // 1222: 未达原因实名化 — 旧文案硬编「槽长超限」, 废镜族拦截时指错药
+  const nDeadB = blockers.filter(([, l]) => l.some(isDead)).length;
+  const nSlotB = blockers.filter(([, l]) => l.some(isSlot)).length;
+  const bKinds = [nDeadB ? `废镜族 ${nDeadB}` : '', nSlotB ? `槽长 ${nSlotB}` : '']
+    .filter(Boolean).join(' · ') || '其他';
+  const bCure = [nDeadB ? '↻ 重掷 / ✏️ 去改' : '', nSlotB ? '⚡ 改固定 / 回③拆行' : '']
+    .filter(Boolean).join(' · ');
   const why = !nFilled
     ? `${SHOTS.length} 镜 0 已填 — 先点 🎬 生成导演 (③ 重跑后参数作废清零)`
     : nFilled < SHOTS.length
       ? `${nFilled}/${SHOTS.length} 镜已填 — ↻ 单镜补掷或 🎬 重生成, 全填才能放行`
       : blockers.length
-        ? `右栏 ${blockers.length} 镜拦截项待清 (槽长超限) — 改固定或回 ③ 拆行`
+        ? `右栏 ${blockers.length} 镜拦截项待清 (${bKinds}) — ${bCure}`
         : '先调整景别节奏 (右栏三项全绿)';
   box.innerHTML = ok
     ? '<div class="gt gold-t">◉ 导演参数达标</div><div class="note">点底部「确认放行」触发英文化批 → ⑤</div>'
